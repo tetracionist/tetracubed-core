@@ -6,7 +6,9 @@ on:
   pull_request:
     paths: ["mod/**", ".github/workflows/mod.yml"]
   push:
-    tags: ["mod-v*"]        # publish a new version of the mod
+    branches: [main]        # release mod_version if it hasn't been released yet
+    paths: ["mod/**", ".github/workflows/mod.yml"]
+    tags: ["mod-v*"]        # or release by pushing a tag
   schedule:
     - cron: "23 5 * * *"    # add jars for new Minecraft versions to the latest release
   workflow_dispatch:        # the same, on demand
@@ -23,6 +25,7 @@ jobs:
     outputs:
       versions: ${{ steps.plan.outputs.versions }}
       tag: ${{ steps.plan.outputs.tag }}
+      ref: ${{ steps.plan.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
@@ -31,14 +34,26 @@ jobs:
         run: |
           versions=$(mod/build.sh --list)
           tag=
+          ref=
           case "$GITHUB_EVENT_NAME" in
-            push) tag=$GITHUB_REF_NAME ;;
+            push)
+              if [ "$GITHUB_REF_TYPE" = tag ]; then
+                tag=$GITHUB_REF_NAME
+              else
+                tag=mod-v$(sed -n 's/^mod_version=//p' mod/gradle.properties)
+                released=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
+                if grep -qxF "$tag" <<<"$released"; then
+                  echo "$tag is already released. Bump mod_version to release again"
+                  versions='[]'
+                fi
+              fi ;;
             schedule | workflow_dispatch)
               tag=$(gh release list --limit 100 --json tagName --jq 'map(.tagName | select(startswith("mod-v")))[0] // ""')
               if [ -z "$tag" ]; then
                 echo "Nothing released yet, so nothing to add to"
                 versions='[]'
               else
+                ref=$tag
                 jars=$(gh release view "$tag" --json assets --jq '[.assets[].name]')
                 versions=$(jq -nc --argjson all "$versions" --argjson jars "$jars" \
                   '[$all[] | . as $v | select(any($jars[]; endswith("\($v).jar")) | not)]')
@@ -46,6 +61,7 @@ jobs:
           esac
           echo "versions=$versions" | tee -a "$GITHUB_OUTPUT"
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+          echo "ref=$ref" | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -60,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}   # empty means the commit that triggered this
+          ref: ${{ needs.plan.outputs.ref }}   # empty means the commit that triggered this
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -96,6 +112,6 @@ jobs:
           jars=(jars/*.jar)
           [ ${#jars[@]} -gt 0 ] || { echo "No version built successfully"; exit 1; }
           gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --verify-tag --title "Tetracubed Core ${TAG#mod-}" \
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Tetracubed Core ${TAG#mod-}" \
               --notes "Download the jar whose name ends in your server's Minecraft version. It also needs Fabric API."
           gh release upload "$TAG" "${jars[@]}" --clobber

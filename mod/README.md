@@ -74,6 +74,6 @@ Needs Java 25 (plus Java 21 to test 1.21.10), `jq` and Python.
 
 ## Releases
 
-Bump `mod_version` in `gradle.properties`, then push a matching tag such as `mod-v0.1.0`. GitHub Actions builds and tests a jar for every supported version and attaches the ones that pass to a release.
+Bump `mod_version` in `gradle.properties` and merge to `main`. GitHub Actions builds and tests a jar for every supported version, then creates the tag and a release with the ones that pass. Merging without a bump doesn't release anything.
 
 It also checks daily for new Minecraft versions and adds a tested jar to the latest release. If the mod doesn't work on a new version, no jar is published and the run fails, which means the code needs updating. That includes versions Fabric API doesn't support yet, which normally sort themselves out within days.
