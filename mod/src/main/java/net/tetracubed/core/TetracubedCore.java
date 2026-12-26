@@ -23,7 +23,7 @@ public class TetracubedCore implements DedicatedServerModInitializer {
     public void onInitializeServer() {
         Config config = Config.load();
         if (!config.isConnected()) {
-            LOG.warn("No API address or token set, so the mod is doing nothing. See config/tetracubed/config.json");
+            LOG.warn("No code set, or it's incomplete, so the mod is doing nothing. See config/tetracubed/config.json");
             return;
         }
 

@@ -9,6 +9,9 @@ from typing import Annotated
 from dotenv import load_dotenv
 
 load_dotenv()
+# Deploy logs are public, and by default loguru prints the values of variables,
+# secrets included, in tracebacks. Set before it loads; provision.py inherits it.
+os.environ["LOGURU_DIAGNOSE"] = "NO"
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -20,6 +23,7 @@ from pydantic import BaseModel, Field
 
 import backups
 import mod_link
+import mod_server
 import operations
 import players
 import provision
@@ -55,10 +59,12 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     threading.Thread(target=watcher.run, args=(WORLDS,), daemon=True).start()
+    mod_server.start(mod_app)
     yield
 
 
 app = FastAPI(lifespan=lifespan)
+mod_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)  # public, see mod_server.py
 
 
 def get_user(username: str):
@@ -209,6 +215,7 @@ def stop_world(name: str):
 
 
 @app.exception_handler(backups.BackupError)
+@mod_app.exception_handler(backups.BackupError)
 def backup_refused(request: Request, error: backups.BackupError):
     return JSONResponse({"detail": str(error)}, status_code=409)
 
@@ -241,7 +248,7 @@ def mod_world(token: Annotated[str, Depends(oauth2_scheme)]) -> World:
 ModWorld = Annotated[World, Depends(mod_world)]
 
 
-@app.post("/mod/report")
+@mod_app.post("/mod/report")
 def mod_report(report: mod_link.Report, world: ModWorld):
     backups.on_report(world, report)
     last = operations.latest(world.name)
@@ -267,26 +274,29 @@ class BackupFinish(BaseModel):
     etags: list[str] = Field(max_length=10_000)
 
 
-@app.post("/mod/backup/begin")
+@mod_app.post("/mod/backup/begin")
 def backup_begin(body: BackupBegin, world: ModWorld):
     return backups.begin(world, body.size)
 
 
-@app.post("/mod/backup/part")
+@mod_app.post("/mod/backup/part")
 def backup_part(body: BackupPart, world: ModWorld):
     return {"url": backups.part_link(world, body.number)}
 
 
-@app.post("/mod/backup/finish")
+@mod_app.post("/mod/backup/finish")
 def backup_finish(body: BackupFinish, world: ModWorld):
     backups.finish(world, body.etags)
     return {}
 
 
-@app.get("/worlds/{name}/mod-token", dependencies=[LoggedIn])
-def get_mod_token(name: str):
-    """For servers hosted elsewhere. ECS worlds are given theirs automatically."""
-    return {"token": mod_link.mod_token(find_world(name))}
+@app.get("/worlds/{name}/mod-code", dependencies=[LoggedIn])
+def get_mod_code(name: str):
+    """To paste into a mod on a server hosted elsewhere. ECS worlds get theirs automatically."""
+    world = find_world(name)
+    if not os.getenv("PUBLIC_ADDRESS"):
+        raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
+    return {"code": mod_server.mod_code(world)}
 
 
 # --- Used by the current Discord bot: default world, waits for the result ----

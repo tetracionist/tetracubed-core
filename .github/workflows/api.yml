@@ -49,7 +49,7 @@ jobs:
           PULUMI_STACK_NAME: ${{ secrets.PULUMI_STACK_NAME || 'dev' }}
           AWS_REGION: ${{ secrets.AWS_REGION || 'eu-west-2' }}
           AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION || 'eu-west-2' }}
-          PUBLIC_API_URL: ${{ secrets.PUBLIC_API_URL }}
+          PUBLIC_ADDRESS: ${{ secrets.PUBLIC_ADDRESS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           FRIEND_SERVER: ${{ secrets.FRIEND_SERVER }}
         run: |
@@ -88,7 +88,7 @@ jobs:
             "PULUMI_STACK_NAME=$PULUMI_STACK_NAME" \
             "AWS_DEFAULT_REGION"="$AWS_DEFAULT_REGION" \
             "AWS_REGION=$AWS_REGION" \
-            "PUBLIC_API_URL=$PUBLIC_API_URL" \
+            "PUBLIC_ADDRESS=$PUBLIC_ADDRESS" \
             "DISCORD_WEBHOOK_URL=$DISCORD_WEBHOOK_URL" \
             "FRIEND_SERVER=$FRIEND_SERVER" | \
             ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "cat > $REMOTE_DIR/.env"

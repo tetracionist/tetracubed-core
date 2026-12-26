@@ -1,11 +1,15 @@
 """Run with: uv run python -m unittest discover tests"""
+import hashlib
 import json
 import os
+import socket
+import ssl
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -15,11 +19,13 @@ os.environ["JWT_SECRET_KEY"] = "test-secret-that-is-long-enough-for-hs256"
 os.environ["USERS_DB"] = '{"alex": {"username": "alex", "hashed_password": "x"}}'
 os.environ["DISCORD_WEBHOOK_URL"] = ""
 
+import requests
 from fastapi.testclient import TestClient
 
 import backups
 import main
 import mod_link
+import mod_server
 import operations
 import players
 import provision
@@ -355,16 +361,17 @@ class ApiTest(unittest.TestCase):
         self.ping = self.enterContext(mock.patch.object(players, "ping", side_effect=TimeoutError("203.0.113.9")))
         self.worlds = worlds
         self.http = TestClient(main.app)
+        self.mods = TestClient(main.mod_app)
         self.user = {"Authorization": f"Bearer {main.create_access_token({'sub': 'alex'})}"}
 
     def report(self, world="creative", token=None, **body):
         token = token or mod_link.mod_token(self.worlds[world])
-        return self.http.post("/mod/report", json=body, headers={"Authorization": f"Bearer {token}"})
+        return self.mods.post("/mod/report", json=body, headers={"Authorization": f"Bearer {token}"})
 
     def test_every_world_route_needs_a_login(self):
         for method, path in (
             ("get", "/worlds"), ("get", "/worlds/creative"), ("post", "/worlds/creative/start"),
-            ("post", "/worlds/creative/stop"), ("get", "/worlds/creative/mod-token"),
+            ("post", "/worlds/creative/stop"), ("get", "/worlds/creative/mod-code"),
             ("get", "/worlds/creative/backups"), ("post", "/worlds/creative/backups"),
             ("get", "/worlds/creative/backups/x"), ("post", "/tetracubed/start"), ("post", "/tetracubed/stop"), ("get", "/tetracubed/resources"),
         ):
@@ -433,6 +440,44 @@ class ApiTest(unittest.TestCase):
         with mock.patch.object(mod_link, "notify") as notify:
             self.report(events=[{"type": "x", "message": m} for m in ("joined", "left")])
         notify.assert_called_once_with("**creative**\njoined\nleft")
+
+    def test_only_mod_routes_are_public(self):
+        self.assertTrue(all(route.path.startswith("/mod/") for route in main.mod_app.routes))
+        self.assertEqual(self.http.post("/mod/report", json={}).status_code, 404)
+
+    def test_mod_link_is_encrypted_and_recognisable(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            address = f"127.0.0.1:{free.getsockname()[1]}"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(mod_server, "CERTIFICATE", folder / "new" / "link.pem"))
+        self.assertEqual(self.http.get("/worlds/friend/mod-code", headers=self.user).status_code, 409)
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS=address))
+        code = self.http.get("/worlds/friend/mod-code", headers=self.user).json()["code"]
+        self.assertEqual(code, self.http.get("/worlds/friend/mod-code", headers=self.user).json()["code"])
+        self.assertEqual(mod_server.CERTIFICATE.stat().st_mode & 0o777, 0o600)
+
+        server = mod_server.start(main.mod_app)
+        self.addCleanup(setattr, server, "should_exit", True)
+        where, fingerprint, token = code.split("/")
+        for _ in range(50):
+            try:
+                pem = ssl.get_server_certificate(tuple(address.split(":")))
+                break
+            except ConnectionRefusedError:
+                time.sleep(0.1)
+        self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest(), fingerprint)
+
+        def post(path, token=token, **kwargs):
+            with warnings.catch_warnings(action="ignore"):
+                return requests.post(f"https://{where}{path}", verify=False, timeout=5,
+                                     headers={"Authorization": f"Bearer {token}"}, **kwargs).status_code
+        self.assertEqual(post("/mod/report", json={"players": ["Sam"]}), 200)
+        self.assertEqual(post("/mod/report", token="friend.wrong", json={}), 401)
+        self.assertEqual(post("/mod/report", data=b"x" * 1_000_001), 413)
+        self.assertEqual(post("/mod/report", data=iter([b"x"])), 413)  # size not given
+        self.assertEqual(post("/worlds/creative/start"), 404)
+        self.assertEqual(self.world("friend")["players"]["names"], ["Sam"])
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

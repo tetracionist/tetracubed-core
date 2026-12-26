@@ -31,6 +31,7 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 | `watcher.py` | Remembers what's running, pauses empty worlds, and repairs a crashed one's address |
 | `players.py` | Who's playing: from the mod if it's connected, otherwise by asking Minecraft |
 | `mod_link.py` | Reports from, and commands to, the `tetracubed-core` mod |
+| `mod_server.py` | The public, encrypted port that mods connect to |
 | `backups.py` | S3 backups for servers hosted elsewhere, uploaded by the mod |
 | `infrastructure/` | Pulumi components and dynamic providers |
 
@@ -75,7 +76,11 @@ Settings resolve as `worlds.json`, then environment variable, then ESC (`config/
 
 ### Installing the mod
 
-When `PUBLIC_API_URL` is set, starting a world adds the newest `tetracubed-core` release jar that matches its `minecraft_version` (normally set in ESC), plus `fabric-api` if it's missing. With no matching jar, including when the version is unset or `LATEST`, the world starts without the mod.
+When `PUBLIC_ADDRESS` is set, starting a world adds the newest `tetracubed-core` release jar that matches its `minecraft_version` (normally set in ESC), plus `fabric-api` if it's missing. With no matching jar, including when the version is unset or `LATEST`, the world starts without the mod.
+
+### The link to mods
+
+With `PUBLIC_ADDRESS` set (such as `1.2.3.4:8443`), `mod_server.py` serves `mod_app`, which has only the `/mod/*` routes, on that port. Everything else stays on `app`: never add a route to `mod_app` that isn't for mods. A mod is set up with one code, `address/certificate fingerprint/token`, from `GET /worlds/<name>/mod-code`; worlds on ECS get theirs as `TETRACUBED_CODE`. The mod trusts only that fingerprint, so the certificate in `~/.config/tetracubed/mod-link.pem` must survive deploys, or everyone needs a new code.
 
 ### Backups
 
@@ -100,4 +105,4 @@ The server folder, service, Pulumi project and ESC environment are still called 
 
 Users come from a `USERS_DB` env var containing a JSON object of `{username: {hashed_password, ...}}`. `JWT_SECRET_KEY` signs tokens (HS256, 30-minute expiry). There is no user store, no registration endpoint, no refresh — adding one means changing the source of `USERS_DB`, not adding a database.
 
-Mod tokens are separate: an HMAC of the world name using `JWT_SECRET_KEY`, accepted only by `/mod/report`. Bump `token_version` in `worlds.json` to revoke one.
+Mod tokens are separate: an HMAC of the world name using `JWT_SECRET_KEY`, accepted only by `/mod/*`. Bump `token_version` in `worlds.json` to revoke one.

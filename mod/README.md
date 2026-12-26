@@ -19,15 +19,16 @@ Minecraft events ─> modules ─> ApiLink ──(every 5s: status + events)─�
 ```
 
 - `ApiLink` is the only class that uses the network. The mod always connects outwards, so no ports are opened.
+- The connection is encrypted, and `OnlyTrust` accepts only the API's own certificate, recognised by the fingerprint in the code.
 - Networking has its own thread. If the API is down, the game carries on and events are sent later.
 - Each module is one class with a `register(ApiLink)` method, listed in `TetracubedCore.MODULES`.
 - Use `link.everySecond(...)` for timers, not tick events: Minecraft stops ticking when it has been empty for a minute.
 
 ## Setup
 
-**On ECS:** add the released jar's URL to the world's `mods` in `worlds.json`, and set `PUBLIC_API_URL` on the API. The token is supplied automatically.
+**On ECS:** nothing to do. Once `PUBLIC_ADDRESS` is set on the API, each world gets the mod and its code when it starts.
 
-**Anywhere else:** add the server to `worlds.json` with `"external": true`, get its token from `GET /worlds/<name>/mod-token`, then either edit `config/tetracubed/config.json` or use Docker Compose:
+**Anywhere else:** add the server to the API's `worlds.json` with `"external": true`, and get its code from `GET /worlds/<name>/mod-code`. Then put the mod and Fabric API in the server's `mods` folder, start it once, paste the code into `config/tetracubed/config.json` as `"code"`, and restart. Or use Docker Compose:
 
 ```yaml
 services:
@@ -41,8 +42,7 @@ services:
       MEMORY: 4G
       MODRINTH_PROJECTS: fabric-api
       MODS: https://github.com/tetracionist/tetracubed-core/releases/download/<tag>/<file>.jar
-      TETRACUBED_API_URL: https://your-api
-      TETRACUBED_TOKEN: ${TETRACUBED_TOKEN}
+      TETRACUBED_CODE: ${TETRACUBED_CODE}
     volumes: ["./data:/data"]
     stop_grace_period: 2m
     restart: unless-stopped
@@ -58,7 +58,7 @@ Turned on per world with `backup_hours` in the API's `worlds.json`. The mod save
 
 ## Settings
 
-Turn modules off in `config/tetracubed/config.json`. Keep the token private.
+Turn modules off in `config/tetracubed/config.json`. Keep the code private: it contains this world's token.
 
 ## Build
 

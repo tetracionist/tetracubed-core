@@ -3,11 +3,13 @@ that it reports in, backs up and stops safely. Run through build.sh --test.
 
 Covers everything that touches Minecraft except player events (joins, deaths...).
 """
+import hashlib
 import http.server
 import io
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ LOADER = next(line.split("=")[1].strip() for line in open(HERE / "gradle.propert
 seen = {}            # what the mod has done so far
 commands = []        # what to tell it next
 backup = io.BytesIO()
+storage_port = None
 
 
 class StandInApi(http.server.BaseHTTPRequestHandler):
@@ -41,7 +44,7 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
         elif self.path == "/mod/backup/begin":
             reply = {"part_size": 1 << 20}
         elif self.path == "/mod/backup/part":
-            reply = {"url": f"http://127.0.0.1:{self.server.server_port}/upload"}
+            reply = {"url": f"http://127.0.0.1:{storage_port}/upload"}
         elif self.path == "/mod/backup/finish":
             seen["backup"] = True
         self.answer(json.dumps(reply).encode())
@@ -71,15 +74,31 @@ def get_json(url):
         return json.load(response)
 
 
-def main():
-    api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StandInApi)
-    threading.Thread(target=api.serve_forever, daemon=True).start()
+def serve(certificate=None):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StandInApi)
+    if certificate:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_port
 
+
+def main():
+    global storage_port
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        pem = folder / "api.pem"
+        made = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=test",
+                               "-keyout", "-", "-out", "-"], check=True, capture_output=True, text=True).stdout
+        pem.write_text(made)
+        fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(made[made.index("-----BEGIN CERTIFICATE"):])).hexdigest()
+        storage_port = serve()
+        code = f"127.0.0.1:{serve(pem)}/{fingerprint}/test"
+
         (folder / "mods").mkdir()
         (folder / ".fabric/server").mkdir(parents=True)
-        shutil.copy(next((HERE / "build/libs").glob(f"*+{VERSION}.jar")), folder / "mods")
+        shutil.copy(max((HERE / "build/libs").glob(f"*+{VERSION}.jar"), key=os.path.getmtime), folder / "mods")
         download("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/"
                  + urllib.parse.quote(f"{FABRIC_API}/fabric-api-{FABRIC_API}.jar"), folder / "mods/fabric-api.jar")
         installer = next(i["version"] for i in get_json("https://meta.fabricmc.net/v2/versions/installer") if i["stable"])
@@ -96,7 +115,7 @@ def main():
             server = subprocess.Popen(
                 [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
-                env={**os.environ, "TETRACUBED_API_URL": f"http://127.0.0.1:{api.server_port}", "TETRACUBED_TOKEN": "test"})
+                env={**os.environ, "TETRACUBED_CODE": code})
 
         def wait_for(name, seconds):
             deadline = time.monotonic() + seconds
