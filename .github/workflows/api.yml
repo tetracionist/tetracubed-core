@@ -1,0 +1,126 @@
+name: API
+
+# Tests every change to the API, and deploys it from main. Deploying is off until
+# the repository variable DEPLOY_API is "true", so that this repo and the old
+# tetracubed-api repo never both deploy to the same server.
+on:
+  pull_request:
+    paths: ["api/**", ".github/workflows/api.yml"]
+  push:
+    branches: [main]
+    paths: ["api/**", ".github/workflows/api.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: api
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install uv
+      - run: uv sync --frozen
+      - run: uv run python -m unittest discover tests
+
+  deploy:
+    needs: test
+    if: vars.DEPLOY_API == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: api-deploy
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Deploy to server
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          REMOTE_DIR: ${{ secrets.REMOTE_DIR || '/home/tetracubed-fox/tetracubed-api' }}
+          USERS_DB: ${{ secrets.USERS_DB }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+          PULUMI_STACK_NAME: ${{ secrets.PULUMI_STACK_NAME || 'dev' }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'eu-west-2' }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION || 'eu-west-2' }}
+          PUBLIC_API_URL: ${{ secrets.PUBLIC_API_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          FRIEND_SERVER: ${{ secrets.FRIEND_SERVER }}
+        run: |
+          # A missing secret would overwrite the server's .env with a blank.
+          for name in SSH_KEY SSH_HOST SSH_USER USERS_DB JWT_SECRET_KEY PULUMI_ACCESS_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::The secret for $name isn't set"; exit 1; fi
+          done
+
+          # Set up SSH key
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+          # Sync files
+          rsync -avz --delete \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            --exclude '.venv' \
+            --exclude '__pycache__' \
+            --exclude '.env' \
+            --exclude '.git' \
+            --exclude '.claude' \
+            --exclude '.github' \
+            --exclude '.pytest_cache' \
+            --exclude '.ruff_cache' \
+            --exclude '.mypy_cache' \
+            ./ "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+
+          # Write .env on server from GitHub secrets.
+          # USERS_DB secret already includes the surrounding single quotes so dotenv
+          # treats `$argon2id$...` as literal — don't re-wrap it here.
+          printf '%s\n' \
+            "USERS_DB=$USERS_DB" \
+            "JWT_SECRET_KEY=$JWT_SECRET_KEY" \
+            "PULUMI_ACCESS_TOKEN=$PULUMI_ACCESS_TOKEN" \
+            "PULUMI_STACK_NAME=$PULUMI_STACK_NAME" \
+            "AWS_DEFAULT_REGION"="$AWS_DEFAULT_REGION" \
+            "AWS_REGION=$AWS_REGION" \
+            "PUBLIC_API_URL=$PUBLIC_API_URL" \
+            "DISCORD_WEBHOOK_URL=$DISCORD_WEBHOOK_URL" \
+            "FRIEND_SERVER=$FRIEND_SERVER" | \
+            ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "cat > $REMOTE_DIR/.env"
+
+          # Refresh the --user unit if it changed, sync deps, restart.
+          # No sudo: everything runs under the deploy user's own systemd instance
+          # (requires `loginctl enable-linger <user>` to have been set up once).
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "
+            set -e
+            export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+            export PATH=\$HOME/.local/bin:\$HOME/.pulumi/bin:\$PATH
+            cd $REMOTE_DIR
+            chmod +x deploy/run.sh
+            mkdir -p \$HOME/.config/systemd/user
+            if ! cmp -s deploy/tetracubed-api.service \$HOME/.config/systemd/user/tetracubed-api.service 2>/dev/null; then
+              cp deploy/tetracubed-api.service \$HOME/.config/systemd/user/tetracubed-api.service
+              systemctl --user daemon-reload
+            fi
+            uv sync --frozen
+            systemctl --user enable tetracubed-api
+            systemctl --user restart tetracubed-api
+          "
+
+      - name: Show startup logs
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" \
+            "XDG_RUNTIME_DIR=/run/user/\$(id -u) journalctl --user -u tetracubed-api --since '6 minutes ago' --no-pager"

@@ -1,0 +1,103 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with the API. Run commands from this folder.
+
+## What this is
+
+A FastAPI service that provisions and tears down a Minecraft server on AWS on demand. Starting a world runs the equivalent of `pulumi up` on that world's stack through Pulumi's Automation API; stopping it runs `pulumi destroy`. Several worlds can run at once.
+
+## Commands
+
+Uses `uv` for Python deps (Python 3.13+). No linter, no build step.
+
+```bash
+uv sync                                    # install deps
+uv run uvicorn main:app --reload           # run the API locally
+uv run python -m unittest discover tests   # tests (no AWS or Pulumi login needed)
+uv run python provision.py start sandbox   # start/stop a world without the API
+uv run python provision.py base            # apply changes to the shared base stack
+```
+
+Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`). You must be logged into Pulumi; AWS credentials are supplied by ESC.
+
+## Architecture
+
+| File | Job |
+|---|---|
+| `main.py` | HTTP endpoints and auth |
+| `worlds.json` / `worlds.py` | The list of worlds and their settings |
+| `operations.py` | Runs `provision.py` as a background process, one operation per world |
+| `provision.py` | Pulumi programs, plus start/pause/stop |
+| `watcher.py` | Remembers what's running, pauses empty worlds, and repairs a crashed one's address |
+| `players.py` | Who's playing: from the mod if it's connected, otherwise by asking Minecraft |
+| `mod_link.py` | Reports from, and commands to, the `tetracubed-core` mod |
+| `backups.py` | S3 backups for servers hosted elsewhere, uploaded by the mod |
+| `infrastructure/` | Pulumi components and dynamic providers |
+
+**Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
+
+**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
+
+### Lifecycle
+
+Starting and stopping move world data as well as infrastructure, using Pulumi **dynamic providers** that do real work in `create`/`delete`:
+
+| Order on start | Resource | On start | On stop (reverse order) |
+|---|---|---|---|
+| 1 | `s3-to-efs-auto` | Load world from S3 | nothing |
+| 2 | `efs-to-s3-auto` | nothing | Save world to S3 |
+| 3 | `ecs-service-manager` | Scale to 1, get public IP | Scale to 0, wait until fully STOPPED |
+| 4 | `ddns-update` | Point No-IP at the IP | nothing |
+
+Rules that protect world data:
+- The `depends_on` chain must keep that order. Saving before the server has stopped loses progress.
+- `efs-to-s3-auto` depends on the load, so a world that failed to load is never saved over the good copy.
+- If a save fails, the destroy stops and EFS is kept. Never make a failed save non-fatal.
+- `DataSyncExecutionProvider.update` must keep the recorded values. Pulumi's default `update` erases them, and the next stop then skips the save and deletes the world.
+- Wait for tasks to be `STOPPED`; the `services_stable` waiter returns while Minecraft is still saving.
+- `STOP_DURATION` must stay below the container's `stopTimeout` (120, Fargate's maximum).
+- `aws.ecs.Service` stays at `desired_count=0`; `EcsServiceManager` does the scaling.
+- Starting a running world only updates the service manager and DNS (to repair the address after a crash). A full update could replace the container under the players.
+- Providers are pickled **by module path** into stack state. Don't move or rename `infrastructure/*/*_provider.py` or their classes while a world is running.
+
+### Pausing
+
+`pause` deletes only `ddns-update`, `ecs-service-manager` and `efs-to-s3-auto`. That stops the server and saves to S3 but keeps EFS, so the next start skips the download. A paused world has no save step, so a later `stop` just deletes the storage.
+
+`watcher.py` runs inside the API and checks each running server every minute:
+- Empty for `pause_minutes` (default 15, 0 = off): pause.
+- Unreachable for 5 minutes: run `start`, which finds a crashed server's new address. Unreachable for 30: pause. A server with `enable-status=false` looks unreachable, so leave that on.
+- Paused for `keep_paused_days` (default 7, 0 = never): stop fully.
+
+### Worlds
+
+Settings resolve as `worlds.json`, then environment variable, then ESC (`config/config.py`). The default world keeps `s3_prefix: "/"`, its original place at the top of the bucket; others default to `/worlds/<name>/`. Only paths in `SAVED_PATHS` (`infrastructure/data/datasync.py`) survive a stop. `external: true` is a server hosted elsewhere, which can't be started here. `address_env` names the variable holding its address. Never return or log that address, including through connection errors: it may be someone's home, and the deploy logs are public.
+
+### Installing the mod
+
+When `PUBLIC_API_URL` is set, starting a world adds the newest `tetracubed-core` release jar that matches its `minecraft_version` (normally set in ESC), plus `fabric-api` if it's missing. With no matching jar, including when the version is unset or `LATEST`, the world starts without the mod.
+
+### Backups
+
+Set `backup_hours` on a world to turn them on. The API asks the mod for a backup when one is due and someone has played, then issues presigned links per 32 MB part, so other people's servers never hold AWS keys. Rules worth keeping:
+- An upload is accepted only if the API asked for it, so a leaked mod token can't push out good backups.
+- Old backups are removed by count (7 daily, 4 weekly), never by age, and only after a new one is verified.
+- AWS keys come from opening the ESC environment, which must expose `AWS_ACCESS_KEY_ID` etc. as `environmentVariables`. Its role needs to manage the bucket (`tetracubed-backups-*`) and its objects.
+
+Restoring is manual: `GET /worlds/<name>/backups/<backup>` returns a download link; steps are in the mod's README.
+
+`GET /worlds/<name>` is where the bot gets status and players, so it never contacts a game server itself. It answers from the watcher's memory, because Pulumi is slow.
+
+The `/tetracubed/*` endpoints are for the current Discord bot: default world only, and they wait for the result.
+
+## Deployment
+
+`.github/workflows/api.yml` tests every change, then deploys `main` to the Oracle server, but only when the repository variable `DEPLOY_API` is `true`. It copies this folder to `REMOTE_DIR` (default `/home/tetracubed-fox/tetracubed-api`), writes `.env` from GitHub secrets, and restarts the `tetracubed-api` systemd user service. `setup-user.sh` sets up a new server.
+
+The server folder, service, Pulumi project and ESC environment are still called `tetracubed-api`. Don't rename the Pulumi project: every world's state is stored under it.
+
+## Auth model
+
+Users come from a `USERS_DB` env var containing a JSON object of `{username: {hashed_password, ...}}`. `JWT_SECRET_KEY` signs tokens (HS256, 30-minute expiry). There is no user store, no registration endpoint, no refresh — adding one means changing the source of `USERS_DB`, not adding a database.
+
+Mod tokens are separate: an HMAC of the world name using `JWT_SECRET_KEY`, accepted only by `/mod/report`. Bump `token_version` in `worlds.json` to revoke one.

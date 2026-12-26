@@ -1,0 +1,472 @@
+"""Run with: uv run python -m unittest discover tests"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+os.environ["JWT_SECRET_KEY"] = "test-secret-that-is-long-enough-for-hs256"
+os.environ["USERS_DB"] = '{"alex": {"username": "alex", "hashed_password": "x"}}'
+os.environ["DISCORD_WEBHOOK_URL"] = ""
+
+from fastapi.testclient import TestClient
+
+import backups
+import main
+import mod_link
+import operations
+import players
+import provision
+import watcher
+from infrastructure.data.datasync_provider import DataSyncExecutionProvider
+from infrastructure.ecs import ecs_service_provider
+from worlds import World, load_worlds
+
+
+def worlds_from(data: dict) -> dict[str, World]:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "worlds.json"
+        path.write_text(json.dumps(data))
+        return load_worlds(path)
+
+
+class WorldsTest(unittest.TestCase):
+    def test_repo_file_is_valid_and_default_keeps_its_current_folder(self):
+        self.assertEqual(load_worlds()["tetracubed"].s3_prefix, "/")
+
+    def test_each_world_gets_its_own_folder(self):
+        self.assertEqual(worlds_from({"a": {}})["a"].s3_prefix, "/worlds/a/")
+
+    def test_rejects_shared_folder_shared_hostname_typo_and_bad_name(self):
+        for bad in (
+            {"a": {"s3_prefix": "x"}, "b": {"s3_prefix": "/x/"}},
+            {"a": {"hostname": "h"}, "b": {"hostname": "h"}},
+            {"a": {"memroy": 1}},
+            {"../a": {}},
+        ):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                worlds_from(bad)
+
+
+class StopServiceTest(unittest.TestCase):
+    def test_waits_for_tasks_that_are_still_stopping(self):
+        ecs = mock.Mock()
+        ecs.exceptions.ServiceNotActiveException = KeyError
+        ecs.exceptions.ServiceNotFoundException = KeyError
+        ecs.exceptions.ClusterNotFoundException = KeyError
+        ecs.list_tasks.side_effect = lambda desiredStatus, **_: {
+            "taskArns": ["t"] if desiredStatus == "STOPPED" else []
+        }
+        ecs.describe_tasks.side_effect = [
+            {"tasks": [{"lastStatus": s}]} for s in ("DEACTIVATING", "STOPPING", "STOPPED")
+        ]
+        with mock.patch.object(ecs_service_provider.boto3, "client", return_value=ecs):
+            ecs_service_provider.stop_service("c", "s", poll=0)
+        self.assertEqual(ecs.describe_tasks.call_count, 3)
+
+
+class SaveStepTest(unittest.TestCase):
+    def setUp(self):
+        self.provider = DataSyncExecutionProvider()
+        self.inputs = {"task_arn": "arn", "task_name": "save", "run_on_create": False,
+                       "run_on_delete": True, "cluster_name": None, "service_name": None}
+        self.enterContext(mock.patch.object(DataSyncExecutionProvider, "_execute_task"))
+
+    def test_still_saves_after_being_updated(self):
+        made = self.provider.create(self.inputs)
+        self.assertFalse(self.provider.diff(made.id, made.outs, self.inputs).changes)
+        updated = self.provider.update(made.id, made.outs, {**self.inputs, "task_arn": "new"})
+        self.provider._execute_task.assert_not_called()
+        self.provider.delete(made.id, updated.outs)
+        self.provider._execute_task.assert_called_once_with("new", "save", "DELETE")
+
+    def test_refuses_to_delete_a_world_it_has_no_record_of(self):
+        made = self.provider.create(self.inputs)
+        with self.assertRaises(Exception):
+            self.provider.delete(made.id, {})
+        self.assertTrue(self.provider.diff(made.id, {}, self.inputs).changes)  # a start repairs it
+
+
+class ModJarTest(unittest.TestCase):
+    def find(self, version, **response):
+        with mock.patch.object(mod_link.requests, "get", **response):
+            return mod_link.mod_jar(version)
+
+    def test_picks_the_exact_minecraft_version(self):
+        names = ("1.21.10", "26.4.1", "26.4")
+        release = mock.Mock(json=lambda: {"assets": [
+            {"name": f"tetracubed-core-0.1.0+{n}.jar", "browser_download_url": n} for n in names
+        ]})
+        for name in names:
+            self.assertEqual(self.find(name, return_value=release), name)
+        for missing in ("1.21.1", "6.4", "LATEST", None):
+            self.assertIsNone(self.find(missing, return_value=release))
+
+    def test_github_being_down_does_not_stop_a_world_starting(self):
+        self.assertIsNone(self.find("26.4", side_effect=mod_link.requests.ConnectionError))
+
+
+class WorldStateTest(unittest.TestCase):
+    def state(self, *names):
+        urns = [f"urn:pulumi:world-a::tetracubed-api::some:Type::{name}" for name in names]
+        with mock.patch.object(provision, "resource_urns", return_value=urns):
+            return provision.world_state(None)
+
+    def test_state_comes_from_what_exists(self):
+        self.assertEqual(self.state(), "stopped")
+        self.assertEqual(self.state("a-efs"), "stopped")  # never finished loading
+        self.assertEqual(self.state("s3-to-efs-auto"), "paused")
+        self.assertEqual(self.state("s3-to-efs-auto", "efs-to-s3-auto", "ecs-service-manager"), "running")
+
+
+class WatcherTest(unittest.TestCase):
+    """Runs check() once a minute on a made-up clock."""
+
+    def setUp(self):
+        operations._latest.clear()
+        watcher._watches.clear()
+        self.world = World(name="a")
+        self.minute, self.players, self.done = 0, 0, []
+        self.status, self.error = watcher.Status("running", "1.2.3.4"), None
+        self.enterContext(mock.patch.object(watcher, "ask_pulumi", side_effect=lambda _: self.status))
+        self.enterContext(mock.patch.object(players, "ping", side_effect=self.ping))
+        self.enterContext(mock.patch.object(watcher.mod_link, "notify"))
+        self.enterContext(mock.patch.object(operations, "provision", side_effect=self.provision))
+
+    def ping(self, _):
+        if self.players is None:
+            raise TimeoutError
+        return players.Players(online=self.players, max=20, names=[])
+
+    def provision(self, action, name):
+        self.done.append((self.minute, action))
+        if self.error:
+            return {"error": self.error}
+        if action != "start":
+            self.status = watcher.Status("stopped")
+        return {}
+
+    def run_for(self, minutes):
+        for _ in range(minutes):
+            watcher.check(self.world, 1000 + self.minute * 60)
+            if operation := operations.latest("a"):
+                operation.done.wait(2)
+            self.minute += 1
+
+    def test_pauses_once_after_the_full_time_empty(self):
+        self.run_for(60)
+        self.assertEqual(self.done, [(15, "pause")])
+
+    def test_someone_playing_restarts_the_clock(self):
+        self.run_for(14)
+        self.players = 1
+        self.run_for(30)
+        self.assertEqual(self.done, [])
+        self.players = 0
+        self.run_for(16)
+        self.assertEqual(self.done, [(59, "pause")])
+
+    def test_can_be_turned_off(self):
+        self.world.pause_minutes = 0
+        self.run_for(60)
+        self.assertEqual(self.done, [])
+
+    def test_unreachable_is_repaired_once_then_paused(self):
+        self.players = None
+        self.run_for(60)
+        self.assertEqual(self.done, [(5, "start"), (30, "pause")])
+
+    def test_repair_that_works_keeps_it_running(self):
+        self.players = None
+        self.run_for(6)
+        self.players = 2
+        self.run_for(60)
+        self.assertEqual(self.done, [(5, "start")])
+
+    def test_failed_pause_is_retried_hourly_not_every_minute(self):
+        self.error = "nope"
+        self.run_for(130)
+        self.assertEqual(self.done, [(15, "pause"), (75, "pause")])
+
+    def test_a_new_start_gets_the_full_time(self):
+        self.run_for(10)
+        operations.submit(self.world, "start").done.wait(2)
+        self.run_for(15)
+        self.assertEqual(self.done, [(10, "start")])
+
+    def test_paused_world_is_stopped_fully_after_a_week(self):
+        now = datetime.now(timezone.utc)
+        self.status = watcher.Status("paused", paused_since=now - timedelta(days=6, hours=23))
+        self.run_for(20)
+        self.assertEqual(self.done, [])
+        self.status = watcher.Status("paused", paused_since=now - timedelta(days=7))
+        self.run_for(20)
+        self.assertEqual([action for _, action in self.done], ["stop"])
+
+    def test_pulumi_being_down_is_not_mistaken_for_an_empty_server(self):
+        with mock.patch.object(watcher, "ask_pulumi", side_effect=RuntimeError) as asked:
+            self.run_for(20)
+        self.assertEqual((self.done, asked.call_count), ([], 10))
+
+    def test_players_the_mod_can_see_keep_an_unreachable_server_up(self):
+        self.players = None
+        report = mod_link.Report(players=["Sam"])
+        with mock.patch.object(mod_link, "current", return_value=report):
+            self.run_for(60)
+        self.assertEqual(self.done, [(5, "start")])
+
+    def test_the_old_stack_is_left_alone(self):
+        self.status.legacy = True
+        self.run_for(60)
+        self.assertEqual(self.done, [])
+
+
+class FakeS3:
+    """Just enough S3 for backups.py. objects maps key -> (time, size)."""
+
+    def __init__(self):
+        self.objects, self.links, self.stored_size = {}, [], None
+
+    def get_paginator(self, _):
+        return mock.Mock(paginate=lambda Bucket, Prefix: [{"Contents": [
+            {"Key": k, "LastModified": t, "Size": n}
+            for k, (t, n) in self.objects.items() if k.startswith(Prefix)
+        ]}])
+
+    def list_multipart_uploads(self, **_):
+        return {}
+
+    def create_multipart_upload(self, **_):
+        return {"UploadId": "u"}
+
+    def generate_presigned_url(self, method, Params, ExpiresIn):
+        self.links.append(Params)
+        return "https://link"
+
+    def complete_multipart_upload(self, Key, **_):
+        self.objects[Key] = (datetime.now(timezone.utc), self.stored_size)
+
+    def head_object(self, Key, **_):
+        return {"ContentLength": self.objects[Key][1]}
+
+    def delete_object(self, Key, **_):
+        del self.objects[Key]
+
+
+class BackupsTest(unittest.TestCase):
+    def setUp(self):
+        backups._states.clear()
+        mod_link._commands.clear()
+        self.s3 = FakeS3()
+        self.enterContext(mock.patch.object(backups, "_s3", return_value=(self.s3, "bucket")))
+        self.enterContext(mock.patch.object(mod_link, "notify"))
+        self.world = World(name="friend", external=True, backup_hours=24)
+
+    def existing(self, kind, days_ago, world="friend"):
+        time = datetime.now(timezone.utc) - timedelta(days=days_ago)
+        self.s3.objects[f"{world}/{kind}-{days_ago}.zip"] = (time, 1)
+
+    def back_up(self, size=100, stored=None):
+        backups.state(self.world).asked = True
+        self.s3.stored_size = size if stored is None else stored
+        backups.begin(self.world, size)
+        backups.finish(self.world, ["etag"])
+
+    def asked(self, **report):
+        """Send a report and see whether the mod is told to back up."""
+        backups.on_report(self.world, mod_link.Report(**report))
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and thread.daemon:
+                thread.join(1)
+        backups.on_report(self.world, mod_link.Report(**report))
+        return bool(mod_link._commands.pop("friend", []))
+
+    def test_old_backups_go_by_count_and_other_worlds_are_untouched(self):
+        for day in range(1, 9):
+            self.existing("daily", day)
+        for day in (3, 100, 200, 300):  # old, but still among the newest four
+            self.existing("weekly", day)
+        self.existing("daily", 999, world="friend-two")
+        self.back_up()
+        names = list(self.s3.objects)
+        self.assertEqual(sum(n.startswith("friend/daily") for n in names), 7)
+        self.assertNotIn("friend/daily-8.zip", names)
+        self.assertEqual(sum(n.startswith("friend/weekly") for n in names), 4)
+        self.assertIn("friend-two/daily-999.zip", names)
+
+    def test_incomplete_upload_is_rejected_and_nothing_old_is_deleted(self):
+        for day in range(1, 9):
+            self.existing("daily", day)
+        self.existing("weekly", 1)
+        before = set(self.s3.objects)
+        with self.assertRaises(backups.BackupError):
+            self.back_up(size=100, stored=99)
+        self.assertEqual(set(self.s3.objects), before)
+
+    def test_uploads_must_be_requested_and_within_the_limit(self):
+        with self.assertRaises(backups.BackupError):
+            backups.begin(self.world, 100)
+        backups.state(self.world).asked = True
+        with self.assertRaises(backups.BackupError):
+            backups.begin(self.world, 21 * 10**9)
+
+    def test_links_are_locked_to_the_agreed_size(self):
+        backups.state(self.world).asked = True
+        backups.begin(self.world, backups.PART_SIZE + 5)
+        backups.part_link(self.world, 2)
+        self.assertEqual(self.s3.links[-1]["ContentLength"], 5)
+        for number in (0, 3):
+            with self.assertRaises(backups.BackupError):
+                backups.part_link(self.world, number)
+
+    def test_backs_up_when_due_but_only_if_someone_has_played(self):
+        self.assertTrue(self.asked())        # never backed up
+        self.assertFalse(self.asked())       # asked already; wait before retrying
+        self.back_up()
+        s = backups.state(self.world)
+        s.next_try = datetime.now(timezone.utc)
+        self.assertFalse(self.asked(players=["Sam"]))  # too soon
+        s.last -= timedelta(days=2)
+        s.played = False
+        self.assertFalse(self.asked())       # nothing has changed
+        self.assertTrue(self.asked(players=["Sam"]))
+
+    def test_failed_upload_is_retried(self):
+        backups.state(self.world).asked = True
+        backups.begin(self.world, 100)       # and never finished
+        self.assertTrue(self.asked())
+
+
+class ApiTest(unittest.TestCase):
+    def setUp(self):
+        for state in (operations._latest, mod_link._reports, mod_link._commands):
+            state.clear()
+        worlds = worlds_from({"tetracubed": {}, "creative": {}, "friend": {"external": True}})
+        self.enterContext(mock.patch.object(main, "WORLDS", worlds))
+        for state in (watcher._watches, players._answers):
+            state.clear()
+        self.pulumi = self.enterContext(mock.patch.object(watcher, "ask_pulumi", return_value=watcher.Status("stopped")))
+        self.ping = self.enterContext(mock.patch.object(players, "ping", side_effect=TimeoutError("203.0.113.9")))
+        self.worlds = worlds
+        self.http = TestClient(main.app)
+        self.user = {"Authorization": f"Bearer {main.create_access_token({'sub': 'alex'})}"}
+
+    def report(self, world="creative", token=None, **body):
+        token = token or mod_link.mod_token(self.worlds[world])
+        return self.http.post("/mod/report", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    def test_every_world_route_needs_a_login(self):
+        for method, path in (
+            ("get", "/worlds"), ("get", "/worlds/creative"), ("post", "/worlds/creative/start"),
+            ("post", "/worlds/creative/stop"), ("get", "/worlds/creative/mod-token"),
+            ("get", "/worlds/creative/backups"), ("post", "/worlds/creative/backups"),
+            ("get", "/worlds/creative/backups/x"), ("post", "/tetracubed/start"), ("post", "/tetracubed/stop"), ("get", "/tetracubed/resources"),
+        ):
+            # A mod token must not work as a login either.
+            for headers in ({}, {"Authorization": f"Bearer {mod_link.mod_token(self.worlds['friend'])}"}):
+                with self.subTest(path):
+                    self.assertEqual(getattr(self.http, method)(path, headers=headers).status_code, 401)
+
+    def test_api_responds_during_a_start_and_blocks_conflicts(self):
+        release = threading.Event()
+        def provision(action, name):
+            release.wait(5)
+            return {"public_ip": "1.2.3.4"}
+        with mock.patch.object(operations, "provision", side_effect=provision) as run:
+            bot = {}
+            waiting = threading.Thread(target=lambda: bot.update(
+                self.http.post("/tetracubed/start", headers=self.user).json()))
+            waiting.start()
+            time.sleep(0.2)
+            state = self.http.get("/worlds/tetracubed", headers=self.user).json()["state"]
+            self.assertEqual(state, "starting")
+            post = lambda path: self.http.post(path, headers=self.user).status_code
+            self.assertEqual(post("/worlds/tetracubed/stop"), 409)
+            self.assertEqual(post("/worlds/tetracubed/start"), 202)  # joins, doesn't repeat
+            self.assertEqual(post("/worlds/creative/start"), 202)    # other worlds are independent
+            self.assertEqual(post("/worlds/friend/start"), 400)
+            release.set()
+            waiting.join(5)
+        self.assertEqual(bot, {"public_ip": "1.2.3.4"})
+        self.assertEqual(run.call_count, 2)
+
+    def test_mod_report_makes_a_world_live(self):
+        self.assertEqual(self.report("friend", players=["Sam"], max_players=5).json(), {"commands": []})
+        world = self.http.get("/worlds/friend", headers=self.user).json()
+        self.assertEqual((world["state"], world["live"]["players"]), ("running", ["Sam"]))
+
+    def world(self, name):
+        return self.http.get(f"/worlds/{name}", headers=self.user).json()
+
+    def test_players_come_from_the_mod_first_then_minecraft(self):
+        self.pulumi.return_value = watcher.Status("running", "1.2.3.4", "play.example")
+        self.assertEqual((self.world("creative")["state"], self.world("creative")["players"]), ("running", None))
+        players._answers.clear()
+        self.ping.side_effect = [players.Players(online=30, max=40, names=["Sam"], version="26.2")]
+        seen = self.world("creative")
+        self.assertEqual((seen["players"]["online"], seen["players"]["names"], seen["address"]), (30, ["Sam"], "play.example"))
+        self.report(players=["Sam", "Al"])
+        seen = self.world("creative")["players"]  # and the answer from Minecraft is reused
+        self.assertEqual((seen["online"], seen["names"], seen["max"], seen["version"]), (2, ["Sam", "Al"], 40, "26.2"))
+        self.assertEqual(self.pulumi.call_count, 1)
+
+    def test_external_server_never_gives_away_its_address(self):
+        self.assertEqual(self.world("friend")["state"], "unknown")  # no address set
+        self.worlds["friend"].address_env = "FRIEND_SERVER"
+        with mock.patch.dict(os.environ, FRIEND_SERVER="203.0.113.9"):
+            self.assertEqual(self.world("friend")["state"], "stopped")
+            self.assertNotIn("203.0.113", json.dumps(self.world("friend")))
+            players._answers.clear()
+            self.ping.side_effect = None
+            self.ping.return_value = players.Players(online=0, max=20, names=[])
+            self.assertEqual(self.world("friend")["state"], "running")
+            self.assertNotIn("203.0.113", json.dumps(self.world("friend")))
+        self.pulumi.assert_not_called()
+
+    def test_events_are_posted_in_order_as_one_message(self):
+        with mock.patch.object(mod_link, "notify") as notify:
+            self.report(events=[{"type": "x", "message": m} for m in ("joined", "left")])
+        notify.assert_called_once_with("**creative**\njoined\nleft")
+
+    def test_mod_tokens_are_per_world_and_revocable(self):
+        good = mod_link.mod_token(self.worlds["creative"])
+        self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)
+        self.assertEqual(self.report(token="nonsense").status_code, 401)
+        self.worlds["creative"].token_version = 2
+        self.assertEqual(self.report(token=good).status_code, 401)
+
+    def test_auto_stop_is_off_by_default_and_needs_the_full_idle_time(self):
+        with mock.patch.object(operations, "provision", return_value={}):
+            self.report(idle_seconds=99999)
+            self.assertIsNone(operations.latest("creative"))
+            self.worlds["creative"].auto_stop_minutes = 20
+            self.report(idle_seconds=1199)
+            self.assertIsNone(operations.latest("creative"))
+            self.report(idle_seconds=1200)
+            self.assertEqual(operations.latest("creative").action, "stop")
+            failed = operations.latest("creative")
+            self.report(events=[{"type": "ready_to_stop"}], idle_seconds=1210)
+            self.assertTrue(failed.done.wait(2))
+            self.report(idle_seconds=1220)
+            self.assertIs(operations.latest("creative"), failed)
+
+    def test_stop_waits_for_the_mod_to_save(self):
+        self.report()
+        with mock.patch.object(operations, "provision", return_value={}) as run:
+            self.http.post("/worlds/creative/stop", headers=self.user)
+            time.sleep(0.1)
+            self.assertEqual(self.report().json()["commands"], [{"type": "prepare_stop", "seconds": 30}])
+            run.assert_not_called()
+            self.report(events=[{"type": "ready_to_stop"}])
+            self.assertTrue(operations.latest("creative").done.wait(2))
+            run.assert_called_once_with("stop", "creative")
+
+
+if __name__ == "__main__":
+    unittest.main()

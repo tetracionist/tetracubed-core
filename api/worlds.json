@@ -1,0 +1,17 @@
+{
+  "tetracubed": {
+    "s3_prefix": "/"
+  },
+  "sandbox": {
+    "cpu": 2048,
+    "memory": 4096,
+    "motd": "Sandbox - safe to break",
+    "modrinth_projects": ["fabric-api"],
+    "startup_commands": []
+  },
+  "friends-world": {
+    "external": true,
+    "address_env": "FRIEND_SERVER",
+    "backup_hours": 24
+  }
+}
