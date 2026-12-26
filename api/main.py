@@ -1,0 +1,330 @@
+import json
+import os
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Annotated
+
+from dotenv import load_dotenv
+
+load_dotenv()
+# Deploy logs are public, and by default loguru prints the values of variables,
+# secrets included, in tracebacks. Set before it loads; provision.py inherits it.
+os.environ["LOGURU_DIAGNOSE"] = "NO"
+
+import jwt
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from jwt.exceptions import InvalidTokenError
+from pwdlib import PasswordHash
+from pydantic import BaseModel, Field
+
+import backups
+import mod_link
+import mod_server
+import operations
+import players
+import provision
+import watcher
+from worlds import DEFAULT_WORLD, World, load_worlds
+
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+
+class TokenData(BaseModel):
+    username: str | None = None
+
+
+class User(BaseModel):
+    username: str
+    email: str | None = None
+    full_name: str | None = None
+    disabled: bool | None = None
+
+
+class UserInDB(User):
+    hashed_password: str
+
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    threading.Thread(target=watcher.run, args=(WORLDS,), daemon=True).start()
+    mod_server.start(mod_app)
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+mod_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)  # public, see mod_server.py
+
+
+def get_user(username: str):
+    db = json.loads(os.getenv("USERS_DB"))
+    if username in db:
+        user_dict = db[username]
+        return UserInDB(**user_dict)
+
+def authenticate_user(username, password):
+    users_db = json.loads(os.getenv("USERS_DB"))
+
+    if username not in users_db.keys():
+        return False
+
+    password_hash = PasswordHash.recommended()
+
+    if password_hash.verify(password, users_db[username]["hashed_password"]) is False:
+        return False
+
+    return UserInDB(**users_db[username])
+
+
+def create_access_token(data: dict, expires_delta: timedelta | None = None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, os.getenv("JWT_SECRET_KEY"), algorithm="HS256")
+    return encoded_jwt
+
+
+@app.post("/token")
+async def login_for_access_token(
+    form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+) -> Token:
+    user = authenticate_user(form_data.username, form_data.password)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": user.username}, expires_delta=access_token_expires
+    )
+    return Token(access_token=access_token, token_type="bearer")
+
+async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, os.getenv("JWT_SECRET_KEY"), algorithms=["HS256"])
+        username = payload.get("sub")
+        if username is None:
+            raise credentials_exception
+        token_data = TokenData(username=username)
+    except InvalidTokenError:
+        raise credentials_exception
+    user = get_user(username=token_data.username)
+    if user is None:
+        raise credentials_exception
+    return user
+
+
+# --- Worlds -----------------------------------------------------------------
+# Plain `def` on purpose: these block, and FastAPI runs them in a thread pool.
+
+WORLDS = load_worlds()
+LoggedIn = Depends(get_current_user)
+
+
+def find_world(name: str) -> World:
+    if name not in WORLDS:
+        raise HTTPException(status_code=404, detail=f"No world called '{name}'")
+    return WORLDS[name]
+
+
+def submit(world: World, action: str) -> operations.Operation:
+    if world.external:
+        raise HTTPException(status_code=400, detail=f"{world.name} isn't hosted here")
+    try:
+        return operations.submit(world, action)
+    except operations.Busy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+def describe(world: World) -> dict:
+    operation = operations.latest(world.name)
+    report = mod_link.current(world.name)
+    known, playing = watcher.Status(), None
+
+    if operation and not operation.done.is_set():
+        state = {"start": "starting", "pause": "pausing", "stop": "stopping"}[operation.action]
+    elif world.external:
+        address = os.getenv(world.address_env or "")
+        playing = players.current(world, address)
+        state = "running" if playing else "stopped" if address else "unknown"
+    else:
+        known = watcher.refresh(world, time.monotonic()).status or known
+        if known.address:
+            playing = players.current(world, known.address)
+        state = "failed" if operation and operation.error else known.state
+    return {
+        "name": world.name,
+        "state": state,
+        "external": world.external,
+        "error": operation.error if operation else None,
+        "last_backup": backups.state(world).last,
+        # Never an external server's: it may be someone's home.
+        "address": world.hostname or known.hostname or known.address,
+        "players": playing,  # None: not answering, or still starting up
+        "live": report.model_dump(exclude={"events"}) if report else None,
+    }
+
+
+@app.get("/worlds", dependencies=[LoggedIn])
+def list_worlds():
+    return [describe(world) for world in WORLDS.values()]
+
+
+@app.get("/worlds/{name}", dependencies=[LoggedIn])
+def get_world(name: str):
+    return describe(find_world(name))
+
+
+@app.post("/worlds/{name}/start", status_code=202, dependencies=[LoggedIn])
+def start_world(name: str):
+    submit(find_world(name), "start")
+    return {"message": f"{name} is starting"}
+
+
+@app.post("/worlds/{name}/pause", status_code=202, dependencies=[LoggedIn])
+def pause_world(name: str):
+    submit(find_world(name), "pause")
+    return {"message": f"{name} is pausing"}
+
+
+@app.post("/worlds/{name}/stop", status_code=202, dependencies=[LoggedIn])
+def stop_world(name: str):
+    submit(find_world(name), "stop")
+    return {"message": f"{name} is stopping"}
+
+
+@app.exception_handler(backups.BackupError)
+@mod_app.exception_handler(backups.BackupError)
+def backup_refused(request: Request, error: backups.BackupError):
+    return JSONResponse({"detail": str(error)}, status_code=409)
+
+
+@app.get("/worlds/{name}/backups", dependencies=[LoggedIn])
+def list_backups(name: str):
+    return backups.list_backups(find_world(name))
+
+
+@app.post("/worlds/{name}/backups", status_code=202, dependencies=[LoggedIn])
+def request_backup(name: str):
+    backups.request(find_world(name))
+    return {"message": f"{name} is backing up"}
+
+
+@app.get("/worlds/{name}/backups/{backup}", dependencies=[LoggedIn])
+def download_backup(name: str, backup: str):
+    return {"url": backups.download_link(find_world(name), backup)}
+
+
+# --- tetracubed-core mod ----------------------------------------------------
+
+def mod_world(token: Annotated[str, Depends(oauth2_scheme)]) -> World:
+    world = mod_link.authenticate(token, WORLDS)
+    if not world:
+        raise HTTPException(status_code=401, detail="Invalid mod token")
+    return world
+
+
+ModWorld = Annotated[World, Depends(mod_world)]
+
+
+@mod_app.post("/mod/report")
+def mod_report(report: mod_link.Report, world: ModWorld):
+    backups.on_report(world, report)
+    last = operations.latest(world.name)
+    # If a stop failed, leave it for a person rather than retrying on every report.
+    stopping = last and last.action == "stop"
+    if world.auto_stop_minutes and not stopping and report.idle_seconds >= world.auto_stop_minutes * 60:
+        try:
+            submit(world, "stop")
+        except HTTPException:
+            pass  # hosted elsewhere, or still starting
+    return {"commands": mod_link.receive(world, report)}
+
+
+class BackupBegin(BaseModel):
+    size: int
+
+
+class BackupPart(BaseModel):
+    number: int
+
+
+class BackupFinish(BaseModel):
+    etags: list[str] = Field(max_length=10_000)
+
+
+@mod_app.post("/mod/backup/begin")
+def backup_begin(body: BackupBegin, world: ModWorld):
+    return backups.begin(world, body.size)
+
+
+@mod_app.post("/mod/backup/part")
+def backup_part(body: BackupPart, world: ModWorld):
+    return {"url": backups.part_link(world, body.number)}
+
+
+@mod_app.post("/mod/backup/finish")
+def backup_finish(body: BackupFinish, world: ModWorld):
+    backups.finish(world, body.etags)
+    return {}
+
+
+@app.get("/worlds/{name}/mod-code", dependencies=[LoggedIn])
+def get_mod_code(name: str):
+    """To paste into a mod on a server hosted elsewhere. ECS worlds get theirs automatically."""
+    world = find_world(name)
+    if not os.getenv("PUBLIC_ADDRESS"):
+        raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
+    return {"code": mod_server.mod_code(world)}
+
+
+# --- Used by the current Discord bot: default world, waits for the result ----
+
+def run_default(action: str) -> dict:
+    operation = submit(find_world(DEFAULT_WORLD), action)
+    operation.done.wait()
+    if operation.error:
+        raise HTTPException(status_code=500, detail=operation.error)
+    return operation.result
+
+
+@app.post("/tetracubed/start", dependencies=[LoggedIn])
+def tetracubed_start():
+    return run_default("start")
+
+
+@app.post("/tetracubed/pause", dependencies=[LoggedIn])
+def tetracubed_pause():
+    return run_default("pause")
+
+
+@app.post("/tetracubed/stop", dependencies=[LoggedIn])
+def tetracubed_stop():
+    return run_default("stop")
+
+
+@app.get("/tetracubed/resources", dependencies=[LoggedIn])
+def show_resources():
+    world = find_world(DEFAULT_WORLD)
+    return {"stack_name": world.stack_name, "outputs": provision.world_outputs(world)}

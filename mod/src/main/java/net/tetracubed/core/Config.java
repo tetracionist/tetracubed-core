@@ -10,17 +10,33 @@ import java.util.Map;
 import java.util.TreeMap;
 import net.fabricmc.loader.api.FabricLoader;
 
-/** Read from config/tetracubed/config.json. On ECS the address and token come from the environment. */
-public record Config(String api_url, String token, Map<String, Boolean> modules) {
+/**
+ * Read from config/tetracubed/config.json. The code comes from the API, and is the
+ * API's address, its certificate's fingerprint and this world's token, separated by
+ * slashes. On ECS it comes from the environment.
+ */
+public record Config(String code, Map<String, Boolean> modules) {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public boolean isConnected() {
-        return !api_url.isBlank() && !token.isBlank();
+        return code.split("/").length == 3;
+    }
+
+    String url() {
+        return "https://" + code.split("/")[0];
+    }
+
+    String fingerprint() {
+        return code.split("/")[1];
+    }
+
+    String token() {
+        return code.split("/")[2];
     }
 
     public static Config load() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
-        Config file = new Config("", "", new TreeMap<>(Map.of(
+        Config file = new Config("", new TreeMap<>(Map.of(
                 "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true)));
         try {
             if (Files.exists(path)) {
@@ -35,8 +51,7 @@ public record Config(String api_url, String token, Map<String, Boolean> modules)
             TetracubedCore.LOG.error("Couldn't use {}: {}", path, e.getMessage());
         }
         return new Config(
-                setting("TETRACUBED_API_URL", file.api_url).replaceAll("/+$", ""),
-                setting("TETRACUBED_TOKEN", file.token),
+                setting("TETRACUBED_CODE", file.code).strip(),
                 file.modules == null ? Map.of() : file.modules);
     }
 

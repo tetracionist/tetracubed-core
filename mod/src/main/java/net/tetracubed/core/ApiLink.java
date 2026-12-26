@@ -37,9 +37,7 @@ public class ApiLink {
     private record Event(String type, String message) {}
 
     private final Gson gson = new Gson();
-    private final HttpClient http = HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1) // uvicorn rejects the default HTTP/2 upgrade request
-            .connectTimeout(Duration.ofSeconds(5)).build();
+    private final HttpClient http;
     private final ScheduledExecutorService thread = newThread("tetracubed-api");
     private final ScheduledExecutorService clock = newThread("tetracubed-clock");
     private final List<Consumer<MinecraftServer>> everySecond = new ArrayList<>();
@@ -51,6 +49,10 @@ public class ApiLink {
 
     ApiLink(Config config) {
         this.config = config;
+        this.http = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1) // all uvicorn speaks
+                .sslContext(OnlyTrust.certificate(config.fingerprint()))
+                .connectTimeout(Duration.ofSeconds(5)).build();
     }
 
     /** Queue something for Discord, or for the API itself if the message is empty. */
@@ -138,7 +140,7 @@ public class ApiLink {
     /** Call the API and wait for the reply. Never use this on the server thread. */
     JsonObject post(String path, Object body) throws IOException, InterruptedException {
         HttpResponse<String> response = http.send(
-                HttpRequest.newBuilder(URI.create(config.api_url() + path))
+                HttpRequest.newBuilder(URI.create(config.url() + path))
                         .timeout(path.equals("/mod/report") ? Duration.ofSeconds(8) : Duration.ofMinutes(2))
                         .header("Authorization", "Bearer " + config.token())
                         .header("Content-Type", "application/json")
