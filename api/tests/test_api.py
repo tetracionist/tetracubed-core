@@ -622,6 +622,18 @@ class ApiTest(unittest.TestCase):
         new = self.http.get("/logs", params={"after": first[-1]["id"]}, headers=self.user).json()
         self.assertEqual([line["text"] for line in new], ["next"])
 
+    def test_backup_schedule_can_be_changed_and_survives_a_restart(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(main.worlds, "CHANGES_FILE", folder / "new" / "changes.json"))
+        put = lambda hours: self.http.put("/worlds/friend/backup-hours", json={"hours": hours}, headers=self.user)
+        self.assertEqual(self.http.put("/worlds/friend/backup-hours", json={"hours": 6}).status_code, 401)
+        for bad in (0, 169, "often"):
+            self.assertEqual(put(bad).status_code, 422)
+        self.assertEqual(put(6).status_code, 200)
+        self.assertEqual(self.world("friend")["backup_hours"], 6)
+        again = worlds_from({"friend": {"external": True, "backup_hours": 24}, "other": {}})
+        self.assertEqual((again["friend"].backup_hours, again["other"].backup_hours), (6, None))
+
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])
         self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)

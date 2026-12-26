@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jwt.exceptions import InvalidTokenError
 from pwdlib import PasswordHash
+from loguru import logger
 from pydantic import BaseModel, Field
 
 import backups
@@ -30,6 +31,7 @@ import players
 import provision
 import sharing
 import watcher
+import worlds
 from worlds import DEFAULT_WORLD, World, load_worlds
 
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
@@ -182,6 +184,7 @@ def describe(world: World) -> dict:
         "external": world.external,
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
+        "backup_hours": world.backup_hours,
         # Never an external server's: it may be someone's home.
         "address": world.hostname or known.hostname or known.address,
         "players": playing,  # None: not answering, or still starting up
@@ -234,6 +237,19 @@ def list_backups(name: str):
 def request_backup(name: str):
     backups.request(find_world(name))
     return {"message": f"{name} is backing up"}
+
+
+class BackupSchedule(BaseModel):
+    hours: int = Field(ge=1, le=168)
+
+
+@app.put("/worlds/{name}/backup-hours", dependencies=[LoggedIn])
+def set_backup_hours(name: str, schedule: BackupSchedule):
+    """How often to back up, if anyone has played. Kept across deploys."""
+    world = find_world(name)
+    worlds.change(world, "backup_hours", schedule.hours)
+    logger.info(f"{name}: backs up every {schedule.hours} hours from now on")
+    return {"message": f"{name} now backs up every {schedule.hours} hours"}
 
 
 @app.get("/worlds/{name}/backups/{backup}", dependencies=[LoggedIn])
