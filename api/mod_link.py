@@ -18,6 +18,8 @@ from worlds import World
 MOD_RELEASE = "https://api.github.com/repos/tetracionist/tetracubed-core/releases/latest"
 ONLINE_SECONDS = 45     # no report for this long means offline
 STOP_WARNING = 30       # countdown shown to players
+HAND_BACK_WARNING = 5 * 60  # the same, when a shared world's owner wants it back
+HAND_BACK = 45 * 60     # longest a shared world may take to upload
 
 
 class Event(BaseModel):
@@ -74,8 +76,11 @@ def receive(world: World, report: Report) -> list[dict]:
     if any(event.type == "ready_to_stop" for event in report.events):
         if waiting := _ready_to_stop.get(world.name):
             waiting.set()
+    for event in report.events:
+        if event.type == "problem":  # the mod never logs these itself
+            logger.warning(f"{world.name}: {event.message}")
     # One post per report keeps messages in order. Discord allows 2000 characters.
-    if lines := [event.message for event in report.events if event.message]:
+    if lines := [event.message for event in report.events if event.message and event.type != "problem"]:
         notify(f"**{world.name}**\n{chr(10).join(lines)}"[:2000])
     return _commands.pop(world.name, [])
 
@@ -90,13 +95,15 @@ def queue(name: str, command: dict) -> None:
     _commands.setdefault(name, []).append(command)
 
 
-def prepare_stop(name: str) -> None:
-    """Have the mod warn players and save. Best effort: a stop never depends on it."""
+def prepare_stop(name: str, shared: bool = False) -> None:
+    """Have the mod warn players and save, and upload the world if it's shared.
+    Best effort: a stop never depends on it."""
     if not current(name):
         return
     ready = _ready_to_stop[name] = threading.Event()
-    queue(name, {"type": "prepare_stop", "seconds": STOP_WARNING})
-    if not ready.wait(STOP_WARNING + 60):
+    seconds = HAND_BACK_WARNING if shared else STOP_WARNING
+    queue(name, {"type": "prepare_stop", "seconds": seconds} | ({"shared": True} if shared else {}))
+    if not ready.wait(seconds + 60 + (HAND_BACK if shared else 0)):
         logger.warning(f"{name}: the mod didn't confirm its save; stopping anyway")
     _ready_to_stop.pop(name, None)
     _reports.pop(name, None)

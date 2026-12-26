@@ -13,5 +13,11 @@
     "external": true,
     "address_env": "FRIEND_SERVER",
     "backup_hours": 24
+  },
+  "friends-world-ecs": {
+    "shares": "friends-world",
+    "minecraft_version": "26.2",
+    "modrinth_projects": ["fabric-api"],
+    "startup_commands": []
   }
 }

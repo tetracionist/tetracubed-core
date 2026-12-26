@@ -5,7 +5,8 @@ the other server never holds AWS keys and can't list, replace or delete backups:
 
     API: "backup" command -> mod zips the world -> begin -> part, part... -> finish
 
-Objects are <world>/<daily|weekly>-<time>.zip in a bucket of their own.
+Objects are <world>/<daily|weekly|shared>-<time>.zip in a bucket of their own.
+"shared" ones are uploaded when a shared world closes (see sharing.py).
 """
 import json
 import os
@@ -26,7 +27,7 @@ from worlds import World
 PART_SIZE = 32 * 1024 * 1024
 LINK_SECONDS = 15 * 60
 RETRY = timedelta(hours=1)
-KEEP = {"daily": 7, "weekly": 4}
+KEEP = {"daily": 7, "weekly": 4, "shared": 5}
 
 
 class BackupError(Exception):
@@ -93,7 +94,7 @@ def _bucket() -> str:
 def list_backups(world: World) -> list[dict]:
     """Newest first."""
     s3, bucket = _s3()
-    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{world.name}/")
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{world.shares or world.name}/")
     found = [
         {
             "name": item["Key"].split("/")[-1],
@@ -101,7 +102,7 @@ def list_backups(world: World) -> list[dict]:
             "time": item["LastModified"],
             "size_mb": round(item["Size"] / 1e6, 1),
         }
-        for page in pages for item in page.get("Contents", [])
+        for page in pages for item in page.get("Contents", []) if item["Key"].endswith(".zip")
     ]
     return sorted(found, key=lambda backup: backup["time"], reverse=True)
 
@@ -109,10 +110,12 @@ def list_backups(world: World) -> list[dict]:
 def download_link(world: World, name: str) -> str:
     if name not in [backup["name"] for backup in list_backups(world)]:
         raise BackupError("No such backup")
+    return link(f"{world.name}/{name}")
+
+
+def link(key: str) -> str:
     s3, bucket = _s3()
-    return s3.generate_presigned_url(
-        "get_object", Params={"Bucket": bucket, "Key": f"{world.name}/{name}"}, ExpiresIn=LINK_SECONDS
-    )
+    return s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=LINK_SECONDS)
 
 
 # --- Scheduling -------------------------------------------------------------
@@ -143,7 +146,6 @@ def _load(world: World, s: State) -> None:
         backups = list_backups(world)
     except Exception as e:
         logger.exception(f"{world.name}: can't read backups")
-        mod_link.notify(f"⚠️ **{world.name}** backups aren't working: {type(e).__name__}. See the API log.")
         return
     with s.lock:
         s.last = backups[0]["time"] if backups else None
@@ -169,24 +171,25 @@ def _ask(world: World, s: State) -> None:
 
 # --- Uploading (called by the mod) ------------------------------------------
 
-def begin(world: World, size: int) -> dict:
+def begin(world: World, size: int, shared: bool = False) -> dict:
     s = state(world)
+    folder = world.shares or world.name
     with s.lock:
         # Only when asked: a leaked token can't be used to push out good backups.
-        if not s.asked:
+        if not s.asked and not shared:
             raise BackupError("No backup was requested")
         if not 0 < size <= world.backup_max_gb * 1e9:
             raise BackupError(f"Backup is {size / 1e9:.1f} GB; the limit is {world.backup_max_gb} GB")
         s3, bucket = _s3()
         # Clear anything that never finished: S3 charges for it but doesn't list it.
-        unfinished = s3.list_multipart_uploads(Bucket=bucket, Prefix=f"{world.name}/")
+        unfinished = s3.list_multipart_uploads(Bucket=bucket, Prefix=f"{folder}/")
         for old in unfinished.get("Uploads", []):
             s3.abort_multipart_upload(Bucket=bucket, Key=old["Key"], UploadId=old["UploadId"])
 
         now = datetime.now(timezone.utc)
         weekly = [b["time"] for b in list_backups(world) if b["kind"] == "weekly"]
-        kind = "weekly" if not weekly or now - weekly[0] >= timedelta(days=7) else "daily"
-        key = f"{world.name}/{kind}-{now:%Y-%m-%dT%H-%M-%S}.zip"
+        kind = "shared" if shared else "weekly" if not weekly or now - weekly[0] >= timedelta(days=7) else "daily"
+        key = f"{folder}/{kind}-{now:%Y-%m-%dT%H-%M-%S}.zip"
         upload_id = s3.create_multipart_upload(
             Bucket=bucket, Key=key, ContentType="application/zip"
         )["UploadId"]
@@ -209,7 +212,8 @@ def part_link(world: World, number: int) -> str:
     })
 
 
-def finish(world: World, etags: list[str]) -> None:
+def finish(world: World, etags: list[str]) -> str:
+    """Returns the name of the stored file."""
     s = state(world)
     with s.lock:
         upload = _current(s)
@@ -233,8 +237,9 @@ def finish(world: World, etags: list[str]) -> None:
         # keeps its history. Only ever done after a new one is safely stored.
         same_kind = [b for b in list_backups(world) if b["kind"] == upload["kind"]]
         for old in same_kind[KEEP[upload["kind"]]:]:
-            s3.delete_object(Bucket=bucket, Key=f"{world.name}/{old['name']}")
-    mod_link.notify(f"💾 **{world.name}** backed up ({upload['size'] / 1e6:,.0f} MB)")
+            s3.delete_object(Bucket=bucket, Key=f"{world.shares or world.name}/{old['name']}")
+    logger.info(f"{world.name}: {upload['kind']} copy saved ({upload['size'] / 1e6:,.0f} MB)")
+    return upload["Key"].split("/")[-1]
 
 
 def _current(s: State) -> dict:

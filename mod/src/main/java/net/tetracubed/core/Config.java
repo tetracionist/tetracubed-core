@@ -16,7 +16,15 @@ import net.fabricmc.loader.api.FabricLoader;
  * slashes. On ECS it comes from the environment.
  */
 public record Config(String code, Map<String, Boolean> modules) {
+    /** Set by the API when it runs someone else's world. Turns "sharing" on. */
+    static final boolean SHARED_ON_ECS = "true".equals(System.getenv("TETRACUBED_SHARED"));
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    public boolean isOn(String module) {
+        // Sharing decides whether the world may open, so it has to be asked for.
+        if (module.equals("sharing")) return SHARED_ON_ECS || modules.getOrDefault(module, false);
+        return modules.getOrDefault(module, true);
+    }
 
     public boolean isConnected() {
         return code.split("/").length == 3;
@@ -37,7 +45,7 @@ public record Config(String code, Map<String, Boolean> modules) {
     public static Config load() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
         Config file = new Config("", new TreeMap<>(Map.of(
-                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true)));
+                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false)));
         try {
             if (Files.exists(path)) {
                 Config read = GSON.fromJson(Files.readString(path), Config.class);

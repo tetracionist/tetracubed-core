@@ -7,6 +7,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from loguru import logger
+
 import mod_link
 from worlds import World
 
@@ -48,14 +50,19 @@ def submit(world: World, action: str) -> Operation:
 
 
 def _run(world: World, operation: Operation) -> None:
+    logger.info(f"{world.name}: {operation.action} began")
     try:
         if operation.action in ("pause", "stop"):
-            mod_link.prepare_stop(world.name)
+            mod_link.prepare_stop(world.name, shared=bool(world.shares))
         operation.result = provision(operation.action, world.name)
     except Exception as e:
         operation.result = {"error": str(e)}
     finally:
         operation.done.set()
+    if operation.error:
+        logger.error(f"{world.name}: {operation.action} failed: {operation.error[-800:]}")
+    else:
+        logger.info(f"{world.name}: {operation.action} finished")
 
 
 def provision(action: str, *args: str) -> dict:

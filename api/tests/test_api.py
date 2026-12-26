@@ -20,19 +20,24 @@ os.environ["USERS_DB"] = '{"alex": {"username": "alex", "hashed_password": "x"}}
 os.environ["DISCORD_WEBHOOK_URL"] = ""
 
 import requests
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
 import backups
+import logs
 import main
 import mod_link
 import mod_server
 import operations
 import players
 import provision
+import sharing
 import watcher
 from infrastructure.data.datasync_provider import DataSyncExecutionProvider
 from infrastructure.ecs import ecs_service_provider
 from worlds import World, load_worlds
+
+REAL_LOAD = sharing._load
 
 
 def worlds_from(data: dict) -> dict[str, World]:
@@ -55,6 +60,7 @@ class WorldsTest(unittest.TestCase):
             {"a": {"hostname": "h"}, "b": {"hostname": "h"}},
             {"a": {"memroy": 1}},
             {"../a": {}},
+            {"a": {}, "b": {"shares": "a"}},
         ):
             with self.subTest(bad), self.assertRaises(ValueError):
                 worlds_from(bad)
@@ -227,6 +233,23 @@ class WatcherTest(unittest.TestCase):
             self.run_for(60)
         self.assertEqual(self.done, [(5, "start")])
 
+    def test_logs_a_server_coming_online_but_not_every_blip_or_restart(self):
+        watcher._missed.clear()
+        said = []
+        with mock.patch.object(watcher.logger, "info", side_effect=said.append), \
+                mock.patch.object(players, "current") as current:
+            self.run_for(1)
+            for online in (True, False, True, False, False, False, False, True, True):
+                current.return_value = online or None
+                watcher.announce(self.world)
+            watcher._missed.clear()
+            for online in (False, True):
+                current.return_value = online or None
+                watcher.announce(self.world)
+        said = [line for line in said if "line" in line]
+        name = self.world.name
+        self.assertEqual(said, [f"🔴 {name} is offline", f"🟢 {name} is online", f"🟢 {name} is online"])
+
     def test_the_old_stack_is_left_alone(self):
         self.status.legacy = True
         self.run_for(60)
@@ -347,6 +370,96 @@ class BackupsTest(unittest.TestCase):
         backups.state(self.world).asked = True
         backups.begin(self.world, 100)       # and never finished
         self.assertTrue(self.asked())
+
+
+class SharingTest(unittest.TestCase):
+    def setUp(self):
+        sharing._logged.clear()
+        operations._latest.clear()
+        self.record = sharing.Record()
+        self.enterContext(mock.patch.object(sharing, "_load", side_effect=lambda _: self.record.model_copy()))
+        self.enterContext(mock.patch.object(sharing, "_save", side_effect=lambda _, r: setattr(self, "record", r)))
+        self.enterContext(mock.patch.object(backups, "link", side_effect=lambda key: key))
+        self.submit = self.enterContext(mock.patch.object(operations, "submit"))
+        self.worlds = worlds_from({"home": {"external": True}, "away": {"shares": "home"}})
+
+    def open(self, name, version=None, held=False, minecraft="26.2", mods=("fabric-api", "create")):
+        return sharing.open_world(self.worlds[name], self.worlds, sharing.Opening(
+            version=version, held=held, minecraft=minecraft, mods=list(mods)))
+
+    def upload(self, name, file):
+        return sharing.uploaded(self.worlds[name], file, "26.2", ["create"], True)
+
+    def test_a_world_goes_there_and_back(self):
+        self.assertFalse(self.open("away")["open"])  # nothing shared yet
+        self.assertNotIn("download", self.open("home"))
+        with self.assertRaises(sharing.NotYours):
+            sharing.check_start(self.worlds["away"])  # no link for the mod
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        with self.assertRaises(sharing.NotYours):
+            sharing.check_start(self.worlds["away"])
+        with self.assertRaises(sharing.NotYours):
+            self.upload("away", "wrong.zip")
+        self.assertEqual(self.upload("home", "1.zip"), 1)
+        sharing.check_start(self.worlds["away"])
+        self.assertEqual(self.open("away")["download"], "home/1.zip")
+
+        self.submit.reset_mock()
+        self.assertFalse(self.open("home", version=1)["open"])  # and asks for it back
+        self.submit.assert_called_once_with(self.worlds["away"], "pause")
+        self.assertEqual(self.upload("away", "2.zip"), 2)
+        self.assertEqual(self.open("home", version=1)["download"], "home/2.zip")
+        self.assertEqual(self.record.holder, "home")
+
+    def test_the_newest_copy_is_never_replaced(self):
+        self.record = sharing.Record(holder="home", version=3, file="3.zip")
+        self.assertNotIn("download", self.open("home", version=3, held=True))  # after a crash
+        self.assertFalse(self.open("away", version=3)["open"])
+        self.record.holder = None
+        self.assertNotIn("download", self.open("home", version=3))             # already up to date
+
+    def test_a_world_opened_while_the_api_was_offline(self):
+        claim = lambda **copy: sharing.open_world(self.worlds["home"], self.worlds, sharing.Opening(
+            minecraft="26.2", held=True, running=True, **copy))
+        self.assertTrue(claim()["open"])  # never shared before
+        self.assertEqual(self.record.holder, "home")
+        self.record = sharing.Record(version=3, file="3.zip")
+        self.assertTrue(claim(version=3)["open"])
+        for elsewhere in (sharing.Record(holder="away", version=3), sharing.Record(version=4)):
+            self.record = elsewhere
+            self.assertFalse(claim(version=3)["open"])
+            self.assertIs(self.record, elsewhere)  # untouched
+        self.submit.assert_not_called()
+
+    def test_a_download_that_failed_is_offered_again(self):
+        self.record = sharing.Record(holder="home", version=3, file="3.zip")
+        self.assertEqual(self.open("home", version=2)["download"], "home/3.zip")
+
+    def test_ecs_must_match_home(self):
+        self.record = sharing.Record(version=1, file="1.zip", minecraft="26.2", content=["create"])
+        self.assertIn("Minecraft", self.open("away", minecraft="26.3")["reason"])
+        self.assertIn("create", self.open("away", mods=["fabric-api"])["reason"])
+        self.assertIsNone(self.record.holder)
+        self.submit.assert_called_with(self.worlds["away"], "stop")
+        self.assertTrue(self.open("away")["open"])
+
+    def test_a_closing_ecs_server_cannot_take_the_world_again(self):
+        self.record = sharing.Record(version=1, file="1.zip", minecraft="26.2")
+        operations._latest["away"] = operations.Operation("pause")
+        self.assertFalse(self.open("away", version=1)["open"])
+
+    def test_a_failed_hand_back_waits_for_a_person(self):
+        self.record = sharing.Record(holder="away", version=1, file="1.zip")
+        failed = operations._latest["away"] = operations.Operation("pause")
+        failed.done.set()
+        self.assertFalse(self.open("home", version=1)["open"])
+        self.submit.assert_not_called()
+
+    def test_unreadable_record_is_not_mistaken_for_a_free_world(self):
+        s3 = mock.Mock()
+        s3.get_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        with mock.patch.object(backups, "_s3", return_value=(s3, "b")), self.assertRaises(ClientError):
+            REAL_LOAD("home")
 
 
 class ApiTest(unittest.TestCase):
@@ -478,6 +591,18 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(post("/mod/report", data=iter([b"x"])), 413)  # size not given
         self.assertEqual(post("/worlds/creative/start"), 404)
         self.assertEqual(self.world("friend")["players"]["names"], ["Sam"])
+
+    def test_logs_are_for_logged_in_users_and_only_new_lines_are_sent(self):
+        self.assertEqual(self.http.get("/logs").status_code, 401)
+        self.addCleanup(logs.logger.remove, logs.logger.add(logs._keep, level="INFO"))
+        logs._lines.clear()
+        self.report(events=[{"type": "problem", "message": "backup failed: disk full"}])
+        first = self.http.get("/logs", headers=self.user).json()
+        self.assertEqual([(line["level"], line["text"]) for line in first],
+                         [("WARNING", "creative: backup failed: disk full")])
+        logs.logger.info("next")
+        new = self.http.get("/logs", params={"after": first[-1]["id"]}, headers=self.user).json()
+        self.assertEqual([line["text"] for line in new], ["next"])
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

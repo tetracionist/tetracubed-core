@@ -87,6 +87,8 @@ def world_program(world: World, base: dict):
     mod_env, mods = {}, list(world.mods)
     if os.getenv("PUBLIC_ADDRESS"):
         mod_env = {"TETRACUBED_CODE": mod_code(world)}
+        if world.shares:
+            mod_env["TETRACUBED_SHARED"] = "true"
         if jar := mod_jar(config.minecraft_version):
             mods.append(jar)
             if not any(p.split(":")[0] == "fabric-api" for p in config.modrinth_projects):

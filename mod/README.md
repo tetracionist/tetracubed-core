@@ -9,6 +9,7 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `sessions` | Posts a recap when the server stops or has been empty for 5 minutes |
 | `safe_stop` | Before a stop: counts down, disconnects players, saves, then tells the API |
 | `backups` | Uploads a zip of the world to S3 when the API asks |
+| `sharing` | Lets the world be hosted on ECS while this server is off. Off unless you turn it on |
 
 ## How it works
 
@@ -47,6 +48,20 @@ services:
     stop_grace_period: 2m
     restart: unless-stopped
 ```
+
+## Sharing a world
+
+For a world that's sometimes hosted on ECS. Turn it on by adding `"sharing": true` to `modules` in `config/tetracubed/config.json`.
+
+- **When this server starts**, the mod checks with the API before Minecraft opens the world. If ECS has it, players there get a 5-minute warning, ECS uploads the world, and this server downloads it. The start waits for that.
+- **When this server stops**, it uploads the world after the final save, so wait for the window to close by itself.
+- **On ECS**, the world only opens with the same Minecraft version and the same content mods. The whitelist and bans are copied over; ops are not.
+- **If the API can't be reached**, the world opens after 30 seconds anyway, and nothing is uploaded until it's back.
+- A world that might hold changes nobody else has is never deleted. It's moved to `world-before-<time>` in the server folder.
+
+## Console
+
+The mod stays quiet. Problems go to the API's log, not this server's console, and an unreachable API never stops the server or fills the log. The only lines it prints are a config file it can't read, a missing code, and one line while it waits for the newest world.
 
 ## Backups
 
