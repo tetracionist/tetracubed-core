@@ -3,36 +3,26 @@ plugins {
     id 'net.fabricmc.fabric-loom-remap' version '1.19.7' apply false
 }
 
-subprojects {
-    def minecraftVersion = project.name
-    def javaVersion = project.java_version as int
-    // Minecraft stopped obfuscating its code in 26.1, so older versions need remapping.
-    def remap = minecraftVersion.startsWith('1.')
+// Minecraft stopped obfuscating its code in 26.1, so older versions need remapping.
+def remap = minecraft_version.startsWith('1.')
+def javaVersion = remap ? 21 : 25
 
-    apply plugin: remap ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+apply plugin: remap ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
 
-    group = 'net.tetracubed'
-    version = "${mod_version}+${minecraftVersion}"
-    base.archivesName = 'tetracubed-core'
+version = "${mod_version}+${minecraft_version}"
 
-    sourceSets.main {
-        java.srcDirs = [rootProject.file('src/main/java')]
-        resources.srcDirs = [rootProject.file('src/main/resources')]
-    }
-
-    dependencies {
-        def mod = remap ? 'modImplementation' : 'implementation'
-        minecraft "com.mojang:minecraft:${minecraftVersion}"
-        if (remap) mappings loom.officialMojangMappings()
-        add(mod, "net.fabricmc:fabric-loader:${loader_version}")
-        add(mod, "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}")
-    }
-
-    processResources {
-        def values = [version: project.version, minecraft: minecraftVersion, java: javaVersion]
-        inputs.properties values
-        filesMatching('fabric.mod.json') { expand values }
-    }
-
-    tasks.withType(JavaCompile).configureEach { options.release = javaVersion }
+dependencies {
+    def mod = remap ? 'modImplementation' : 'implementation'
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    if (remap) mappings loom.officialMojangMappings()
+    add(mod, "net.fabricmc:fabric-loader:${loader_version}")
+    add(mod, "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}")
 }
+
+processResources {
+    def values = [version: version, minecraft: minecraft_version, java: javaVersion]
+    inputs.properties values
+    filesMatching('fabric.mod.json') { expand values }
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = javaVersion }

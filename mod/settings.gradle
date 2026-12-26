@@ -6,9 +6,3 @@ pluginManagement {
     }
 }
 rootProject.name = 'tetracubed-core'
-
-// One build per Minecraft version, all from the same source in src/.
-['1.21.10', '26.4.1'].each { version ->
-    include version
-    project(":$version").projectDir = file("versions/$version")
-}

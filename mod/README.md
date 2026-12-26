@@ -1,6 +1,6 @@
 # Tetracubed Core mod
 
-A server-side Fabric mod that connects a Minecraft server to the Tetracubed API. Players don't install anything. Built for Minecraft **1.21.10** and **26.4.1**; use the jar that matches your server.
+A server-side Fabric mod that connects a Minecraft server to the Tetracubed API. Players don't install anything. Built for Minecraft **1.21.10** and every stable release from **26.2** up; [download](https://github.com/tetracionist/tetracubed-core/releases) the jar that ends in your server's version.
 
 | Module | What it does |
 |---|---|
@@ -37,7 +37,7 @@ services:
     environment:
       EULA: "TRUE"
       TYPE: FABRIC
-      VERSION: "26.4.1"
+      VERSION: "26.2"
       MEMORY: 4G
       MODRINTH_PROJECTS: fabric-api
       MODS: https://github.com/tetracionist/tetracubed-core/releases/download/<tag>/<file>.jar
@@ -62,10 +62,18 @@ Turn modules off in `config/tetracubed/config.json`. Keep the token private.
 
 ## Build
 
+Needs Java 25 (plus Java 21 to test 1.21.10), `jq` and Python.
+
 ```bash
-./gradlew build    # needs Java 25; jars land in versions/*/build/libs/
+./build.sh 26.2          # the jar lands in build/libs/
+./build.sh 26.2 --test   # also boot a real server with it and check it works
+./build.sh --list        # every supported version
 ```
 
-To add a Minecraft version, list it in `settings.gradle` and add `versions/<version>/gradle.properties`.
+`OLDEST` and `ALSO` in `build.sh` set which versions are supported.
 
-Pushing a tag such as `mod-v0.1.0` publishes the jar as a GitHub release.
+## Releases
+
+Bump `mod_version` in `gradle.properties`, then push a matching tag such as `mod-v0.1.0`. GitHub Actions builds and tests a jar for every supported version and attaches the ones that pass to a release.
+
+It also checks daily for new Minecraft versions and adds a tested jar to the latest release. If the mod doesn't work on a new version, no jar is published and the run fails, which means the code needs updating. That includes versions Fabric API doesn't support yet, which normally sort themselves out within days.

@@ -208,5 +208,5 @@ __marimo__/
 
 # Gradle / Fabric mod
 .gradle/
-mod/**/build/
+mod/build/
 mod/run/
