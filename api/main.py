@@ -22,11 +22,13 @@ from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
 
 import backups
+import logs
 import mod_link
 import mod_server
 import operations
 import players
 import provision
+import sharing
 import watcher
 from worlds import DEFAULT_WORLD, World, load_worlds
 
@@ -58,6 +60,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    logs.start()
     threading.Thread(target=watcher.run, args=(WORLDS,), daemon=True).start()
     mod_server.start(mod_app)
     yield
@@ -198,7 +201,9 @@ def get_world(name: str):
 
 @app.post("/worlds/{name}/start", status_code=202, dependencies=[LoggedIn])
 def start_world(name: str):
-    submit(find_world(name), "start")
+    world = find_world(name)
+    sharing.check_start(world)
+    submit(world, "start")
     return {"message": f"{name} is starting"}
 
 
@@ -236,6 +241,12 @@ def download_backup(name: str, backup: str):
     return {"url": backups.download_link(find_world(name), backup)}
 
 
+@app.get("/logs", dependencies=[LoggedIn])
+def get_logs(after: int = 0):
+    """For the bot, which copies them to a private Discord channel."""
+    return logs.since(after)
+
+
 # --- tetracubed-core mod ----------------------------------------------------
 
 def mod_world(token: Annotated[str, Depends(oauth2_scheme)]) -> World:
@@ -262,8 +273,14 @@ def mod_report(report: mod_link.Report, world: ModWorld):
     return {"commands": mod_link.receive(world, report)}
 
 
+@mod_app.post("/mod/world/open")
+def open_world(copy: sharing.Opening, world: ModWorld):
+    return sharing.open_world(world, WORLDS, copy)
+
+
 class BackupBegin(BaseModel):
     size: int
+    shared: bool = False  # the finished world, now that it's closed
 
 
 class BackupPart(BaseModel):
@@ -272,11 +289,17 @@ class BackupPart(BaseModel):
 
 class BackupFinish(BaseModel):
     etags: list[str] = Field(max_length=10_000)
+    shared: bool = False
+    minecraft: str = Field(default="", max_length=64)
+    content: list[str] = Field(default=[], max_length=2000)
+    whitelist: bool = False
 
 
 @mod_app.post("/mod/backup/begin")
 def backup_begin(body: BackupBegin, world: ModWorld):
-    return backups.begin(world, body.size)
+    if body.shared:
+        sharing.check_holder(world)
+    return backups.begin(world, body.size, body.shared)
 
 
 @mod_app.post("/mod/backup/part")
@@ -286,8 +309,17 @@ def backup_part(body: BackupPart, world: ModWorld):
 
 @mod_app.post("/mod/backup/finish")
 def backup_finish(body: BackupFinish, world: ModWorld):
-    backups.finish(world, body.etags)
-    return {}
+    file = backups.finish(world, body.etags)
+    if not body.shared:
+        return {}
+    return {"version": sharing.uploaded(world, file, body.minecraft, body.content, body.whitelist)}
+
+
+@app.post("/worlds/{name}/release", dependencies=[LoggedIn])
+def release_world(name: str):
+    """Last resort, if whoever has a shared world can't upload it: go back to the last upload."""
+    sharing.release(find_world(name))
+    return {"message": "Anyone can open it now, from the last upload"}
 
 
 @app.get("/worlds/{name}/mod-code", dependencies=[LoggedIn])

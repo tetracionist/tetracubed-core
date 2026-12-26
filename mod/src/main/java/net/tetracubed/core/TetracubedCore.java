@@ -17,7 +17,8 @@ public class TetracubedCore implements DedicatedServerModInitializer {
             "announcements", Announcements::register,
             "sessions", Sessions::register,
             "safe_stop", SafeStop::register,
-            "backups", Backups::register);
+            "backups", Backups::register,
+            "sharing", Sharing::register);
 
     @Override
     public void onInitializeServer() {
@@ -29,10 +30,7 @@ public class TetracubedCore implements DedicatedServerModInitializer {
 
         ApiLink link = new ApiLink(config);
         MODULES.forEach((name, register) -> {
-            if (config.modules().getOrDefault(name, true)) {
-                register.accept(link);
-                LOG.info("Module on: {}", name);
-            }
+            if (config.isOn(name)) register.accept(link);
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(link::start);

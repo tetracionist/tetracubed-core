@@ -2,6 +2,7 @@
 
 Checks each running server once a minute. Works without the mod (see players.py).
 """
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ REFRESH = 10 * 60       # how often to ask Pulumi what's running; it's slow
 REFRESH_FAILED = 2 * 60
 REPAIR_AFTER = 5 * 60   # unreachable: a crashed server comes back on a new address
 GIVE_UP_AFTER = 30 * 60  # still unreachable: pause it, since nobody can join anyway
+MISSES = 3              # checks in a row before a server counts as offline
 RETRY = 60 * 60         # after a failed pause or stop
 
 
@@ -44,19 +46,40 @@ class Watch:
 
 
 _watches: dict[str, Watch] = {}
+_missed: dict[str, int] = {}  # checks missed in a row
 _lock = threading.Lock()  # one Pulumi question at a time; this runs on a small server
 
 
 def run(worlds: dict[str, World]) -> None:
     while True:
         for world in worlds.values():
-            if not world.external:
-                try:
+            try:
+                if not world.external:
                     check(world, time.monotonic())
-                except Exception as e:
-                    # Never let one world's problem stop the others being watched.
-                    logger.warning(f"Couldn't check {world.name}: {str(e)[-300:]}")
+                announce(world)
+            except Exception as e:
+                # Never let one world's problem stop the others being watched.
+                logger.warning(f"Couldn't check {world.name}: {str(e)[-300:]}")
         time.sleep(CHECK_SECONDS)
+
+
+def announce(world: World) -> None:
+    """Log a server coming online or going offline. The first look only takes note,
+    so restarting this API doesn't announce servers that were already on."""
+    if world.external:
+        address = os.getenv(world.address_env or "")
+    else:
+        status = _watches[world.name].status
+        address = status.address if status else None
+    online = players.current(world, address) is not None
+    if online:
+        if _missed.get(world.name, 0) >= MISSES:
+            logger.info(f"🟢 {world.name} is online")
+        _missed[world.name] = 0
+    else:
+        _missed[world.name] = _missed.get(world.name, MISSES) + 1
+        if _missed[world.name] == MISSES:
+            logger.info(f"🔴 {world.name} is offline")
 
 
 def ask_pulumi(world: World) -> Status:

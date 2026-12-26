@@ -32,10 +32,12 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 | `players.py` | Who's playing: from the mod if it's connected, otherwise by asking Minecraft |
 | `mod_link.py` | Reports from, and commands to, the `tetracubed-core` mod |
 | `mod_server.py` | The public, encrypted port that mods connect to |
+| `sharing.py` | Hosting someone else's world here: who has it, and which copy is newest |
+| `logs.py` | Recent log lines, for the bot to copy to a private Discord channel |
 | `backups.py` | S3 backups for servers hosted elsewhere, uploaded by the mod |
 | `infrastructure/` | Pulumi components and dynamic providers |
 
-**Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
+**Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Only one runs at a time, because the server is small; the rest wait their turn. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
 
 **Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
 
@@ -81,6 +83,20 @@ When `PUBLIC_ADDRESS` is set, starting a world adds the newest `tetracubed-core`
 ### The link to mods
 
 With `PUBLIC_ADDRESS` set (such as `1.2.3.4:8443`), `mod_server.py` serves `mod_app`, which has only the `/mod/*` routes, on that port. Everything else stays on `app`: never add a route to `mod_app` that isn't for mods. A mod is set up with one code, `address/certificate fingerprint/token`, from `GET /worlds/<name>/mod-code`; worlds on ECS get theirs as `TETRACUBED_CODE`. The mod trusts only that fingerprint, so the certificate in `~/.config/tetracubed/mod-link.pem` must survive deploys, or everyone needs a new code.
+
+### Sharing a world
+
+A world on ECS with `shares: <external world>` runs that world while it isn't open at home. `sharing.json` in the backups bucket records who holds it and the newest version. Rules that protect the world:
+- Whoever holds it has the only up-to-date copy. Nobody else may open it until their upload is stored, and a start on ECS is refused while home holds it.
+- Home has priority: when it asks, ECS gets a 5-minute warning, uploads, and pauses.
+- ECS only opens it with the same Minecraft version and every mod that adds blocks, items or creatures, because Minecraft deletes what it doesn't recognise.
+- If this API is offline, home opens its own copy after 30 seconds rather than refusing to start. If that copy turns out not to be the newest, it's never uploaded and is kept on that server when the newest is downloaded.
+- A record that can't be read is an error, never "nobody has it".
+- `POST /worlds/<name>/release` is the last resort when the holder can't upload: everyone goes back to the last upload.
+
+### Logs
+
+The mod never writes problems to its server's console. It sends them as `problem` events, which are logged here. `GET /logs?after=<id>` gives the bot recent lines, including servers coming online and going offline (`watcher.announce`). Only messages are kept, never tracebacks. Player-facing news (joins, deaths, ready) still goes to `DISCORD_WEBHOOK_URL`.
 
 ### Backups
 

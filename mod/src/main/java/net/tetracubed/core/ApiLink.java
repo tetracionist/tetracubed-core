@@ -27,7 +27,8 @@ import net.minecraft.server.MinecraftServer;
  * status and any queued events, and receives commands in the reply.
  *
  * All networking happens on its own thread, so a slow or missing API can never
- * lag the game. Unsent events are kept and retried.
+ * lag the game. Unsent events are kept and retried. Nothing is written to the
+ * server's console: problems are sent to the API, which does the logging.
  */
 public class ApiLink {
     private static final int INTERVAL_SECONDS = 5;
@@ -45,7 +46,6 @@ public class ApiLink {
     private final Map<String, BiConsumer<MinecraftServer, JsonObject>> commands = new ConcurrentHashMap<>();
     private final Config config;
     private volatile Map<String, Object> status = Map.of();
-    private boolean failing;
 
     ApiLink(Config config) {
         this.config = config;
@@ -59,6 +59,16 @@ public class ApiLink {
     public void event(String type, String message) {
         Event event = new Event(type, message.substring(0, Math.min(message.length(), MAX_MESSAGE)));
         while (!events.offerLast(event)) events.pollFirst(); // full: drop the oldest
+    }
+
+    /** Something went wrong. The API logs it, once it can be reached. */
+    public void problem(String message) {
+        event("problem", message);
+    }
+
+    /** Run something on the network thread. */
+    void later(Runnable task) {
+        thread.execute(task);
     }
 
     /** Set the status fields sent with every report. */
@@ -125,15 +135,12 @@ public class ApiLink {
 
             // By identity: an equal event queued during the request must survive.
             events.removeIf(event -> batch.stream().anyMatch(sent -> sent == event));
-            if (failing) TetracubedCore.LOG.info("Tetracubed API is reachable again");
-            failing = false;
             if (server != null) run(server, reply);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            // Catch everything: an exception here would silently end the schedule.
-            if (!failing) TetracubedCore.LOG.warn("Can't reach the Tetracubed API, will keep trying: {}", e.toString());
-            failing = true;
+            // The API is offline, so try again next time. Catch everything: an
+            // exception here would silently end the schedule.
         }
     }
 
@@ -159,7 +166,7 @@ public class ApiLink {
             JsonObject command = element.getAsJsonObject();
             String type = command.get("type").getAsString();
             var handler = commands.get(type);
-            if (handler == null) TetracubedCore.LOG.warn("Ignoring unknown command: {}", type);
+            if (handler == null) problem("doesn't know the command " + type + ". It may need a newer mod");
             else server.execute(() -> handler.accept(server, command));
         }
     }

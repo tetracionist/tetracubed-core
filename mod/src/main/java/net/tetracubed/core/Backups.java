@@ -15,6 +15,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +36,7 @@ import net.minecraft.world.level.storage.LevelResource;
 final class Backups {
     private static final List<String> PLAYER_LISTS = List.of("whitelist.json", "ops.json", "banned-players.json");
     private static final int ATTEMPTS = 5;
+    private static final int FULL_SPEED = 100_000; // mbps
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(20)).build();
@@ -56,24 +58,32 @@ final class Backups {
     private static void run(MinecraftServer server, ApiLink link, int mbps) {
         Path zip = server.getServerDirectory().resolve("tetracubed-backup.zip.tmp");
         try {
-            TetracubedCore.LOG.info("Backup started");
             zipWorld(server, zip);
-            TetracubedCore.LOG.info("Uploading backup ({} MB)", Files.size(zip) >> 20);
-            upload(link, zip, mbps);
-            TetracubedCore.LOG.info("Backup finished");
+            upload(link, zip, mbps, Map.of());
         } catch (Exception e) {
-            if (stopping) {
-                TetracubedCore.LOG.info("Backup cancelled: the server is stopping");
-            } else {
-                TetracubedCore.LOG.error("Backup failed", e);
-                link.event("backup_failed", "⚠️ Backup failed: " + e.getMessage());
-            }
+            if (!stopping) link.problem("backup failed: " + e.getMessage());
         } finally {
             try {
                 Files.deleteIfExists(zip);
             } catch (IOException e) {
-                TetracubedCore.LOG.warn("Couldn't delete {}", zip);
+                // The next backup deletes it.
             }
+            running.set(false);
+        }
+    }
+
+    /** Upload a shared world now that nobody is playing, at full speed. The reply has its version. */
+    static JsonObject share(MinecraftServer server, ApiLink link, Map<String, Object> details) throws Exception {
+        while (!running.compareAndSet(false, true)) Thread.sleep(200); // a normal backup, which gives up when stopping
+        stopping = false;
+        Path zip = server.getServerDirectory().resolve("tetracubed-backup.zip.tmp");
+        try {
+            zipWorld(server, zip);
+            Map<String, Object> shared = new HashMap<>(details);
+            shared.put("shared", true);
+            return upload(link, zip, FULL_SPEED, shared);
+        } finally {
+            Files.deleteIfExists(zip);
             running.set(false);
         }
     }
@@ -93,7 +103,8 @@ final class Backups {
 
         // Same as /save-all flush then /save-off. Changes stay in memory meanwhile.
         List<ServerLevel> paused = new ArrayList<>();
-        server.submit(() -> {
+        // Once the server has stopped, everything is already saved and nothing changes.
+        if (server.isRunning()) server.submit(() -> {
             server.saveEverything(true, true, true);
             for (ServerLevel level : server.getAllLevels()) {
                 if (level.noSave) continue; // someone ran /save-off; leave it that way
@@ -109,7 +120,7 @@ final class Backups {
             }
         } finally {
             // If the server is stopping, Minecraft turns saving back on itself.
-            server.execute(() -> paused.forEach(level -> level.noSave = false));
+            if (!paused.isEmpty()) server.execute(() -> paused.forEach(level -> level.noSave = false));
         }
         checkStopping(); // the final save may have changed files under us
     }
@@ -125,6 +136,7 @@ final class Backups {
     private static boolean wanted(Path file) {
         String name = file.getFileName().toString();
         return !name.equals("session.lock") // locked by the running server
+                && !name.startsWith(Sharing.MARKER) // describes this copy, not the zip
                 // Distant Horizons' cache: huge, rebuilt automatically, and never safe to copy live.
                 && !name.startsWith("DistantHorizons.sqlite");
     }
@@ -146,14 +158,16 @@ final class Backups {
 
     // --- Upload -----------------------------------------------------------------
 
-    private static void upload(ApiLink link, Path zip, int mbps) throws Exception {
+    private static JsonObject upload(ApiLink link, Path zip, int mbps, Map<String, Object> details) throws Exception {
         long size = Files.size(zip);
-        long partSize = link.post("/mod/backup/begin", Map.of("size", size)).get("part_size").getAsLong();
+        long partSize = link.post("/mod/backup/begin", Map.of("size", size, "shared", details.containsKey("shared"))).get("part_size").getAsLong();
         List<String> etags = new ArrayList<>();
         for (long offset = 0; offset < size; offset += partSize) {
             etags.add(uploadPart(link, zip, etags.size() + 1, offset, Math.min(partSize, size - offset), mbps));
         }
-        link.post("/mod/backup/finish", Map.of("etags", etags));
+        Map<String, Object> finish = new HashMap<>(details);
+        finish.put("etags", etags);
+        return link.post("/mod/backup/finish", finish);
     }
 
     private static String uploadPart(ApiLink link, Path zip, int number, long offset, long length, int mbps)
@@ -176,7 +190,6 @@ final class Backups {
             } catch (IOException e) {
                 checkStopping(); // give up now, while there's still time to delete the zip
                 if (attempt == ATTEMPTS) throw new IOException("upload kept failing (" + e.getMessage() + ")", e);
-                TetracubedCore.LOG.warn("Backup part {} failed, retrying: {}", number, e.toString());
                 Thread.sleep(Duration.ofSeconds(10L * attempt));
             }
         }

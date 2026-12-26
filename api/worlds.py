@@ -20,6 +20,7 @@ class World(BaseModel):
     name: str
     external: bool = False          # hosted elsewhere: reports in, can't be started here
     address_env: str | None = None  # external only: variable holding its address, kept out of this public file
+    shares: str | None = None       # runs this external world here when it isn't open at home
     s3_prefix: str = ""             # defaults to /worlds/<name>/
     hostname: str | None = None     # No-IP hostname
     cpu: int | None = None
@@ -60,4 +61,7 @@ def load_worlds(path: Path = WORLDS_FILE) -> dict[str, World]:
                 raise ValueError(f"{name} and {seen[value]} both use {value}")
             seen[value] = name
         worlds[name] = world
+    for world in worlds.values():
+        if world.shares and not (world.shares in worlds and worlds[world.shares].external):
+            raise ValueError(f"{world.name} can only share an external world")
     return worlds

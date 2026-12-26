@@ -120,8 +120,8 @@ def main():
         def wait_for(name, seconds):
             deadline = time.monotonic() + seconds
             while name not in seen:
-                if server.poll() is not None or time.monotonic() > deadline or "backup_failed" in seen:
-                    raise AssertionError(f"never got '{name}' {seen.get('backup_failed', '')}")
+                if server.poll() is not None or time.monotonic() > deadline or "problem" in seen:
+                    raise AssertionError(f"never got '{name}' {seen.get('problem', '')}")
                 time.sleep(0.2)
             print(f"  ok: {name}")
 

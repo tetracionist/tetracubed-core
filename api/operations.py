@@ -7,6 +7,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from loguru import logger
+
 import mod_link
 from worlds import World
 
@@ -28,6 +30,7 @@ class Operation:
 
 _latest: dict[str, Operation] = {}
 _lock = threading.Lock()
+_pulumi = threading.Lock()  # one Pulumi job at a time: it's heavy, and the server is small
 
 
 def latest(name: str) -> Operation | None:
@@ -48,21 +51,27 @@ def submit(world: World, action: str) -> Operation:
 
 
 def _run(world: World, operation: Operation) -> None:
+    logger.info(f"{world.name}: {operation.action} began")
     try:
         if operation.action in ("pause", "stop"):
-            mod_link.prepare_stop(world.name)
+            mod_link.prepare_stop(world.name, shared=bool(world.shares))
         operation.result = provision(operation.action, world.name)
     except Exception as e:
         operation.result = {"error": str(e)}
     finally:
         operation.done.set()
+    if operation.error:
+        logger.error(f"{world.name}: {operation.action} failed: {operation.error[-800:]}")
+    else:
+        logger.info(f"{world.name}: {operation.action} finished")
 
 
 def provision(action: str, *args: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         result = Path(tmp) / "result.json"
         script = Path(__file__).with_name("provision.py")
-        process = subprocess.run([sys.executable, str(script), action, *args, "--result", str(result)])
+        with _pulumi:
+            process = subprocess.run([sys.executable, str(script), action, *args, "--result", str(result)])
         if not result.exists():
             return {"error": f"{action} was interrupted (exit code {process.returncode})"}
         return json.loads(result.read_text())
