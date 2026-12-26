@@ -1,6 +1,6 @@
 # Tetracubed Core mod
 
-A server-side Fabric mod that connects a Minecraft server to the Tetracubed API. Players don't install anything. Built for Minecraft 1.21.10.
+A server-side Fabric mod that connects a Minecraft server to the Tetracubed API. Players don't install anything. Built for Minecraft **1.21.10** and **26.4.1**; use the jar that matches your server.
 
 | Module | What it does |
 |---|---|
@@ -8,6 +8,7 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `announcements` | Sends ready, join, leave, death and advancement messages to Discord |
 | `sessions` | Posts a recap when the server stops or has been empty for 5 minutes |
 | `safe_stop` | Before a stop: counts down, disconnects players, saves, then tells the API |
+| `backups` | Uploads a zip of the world to S3 when the API asks |
 
 ## How it works
 
@@ -36,7 +37,7 @@ services:
     environment:
       EULA: "TRUE"
       TYPE: FABRIC
-      VERSION: "1.21.10"
+      VERSION: "26.4.1"
       MEMORY: 4G
       MODRINTH_PROJECTS: fabric-api
       MODS: https://github.com/tetracionist/tetracubed-core/releases/download/<tag>/<file>.jar
@@ -47,12 +48,24 @@ services:
     restart: unless-stopped
 ```
 
+## Backups
+
+Turned on per world with `backup_hours` in the API's `worlds.json`. The mod saves the world, pauses saving while it zips, then uploads using short-lived links, so this server never has AWS keys. An upload is limited to `backup_upload_mbps` so players don't lag, and it needs free disk space for a second copy of the world.
+
+**Included:** the world, whitelist, ops and player bans. **Not included:** mods, `config/` and `server.properties` (they can contain passwords), and Distant Horizons' cache.
+
+**To restore:** stop the server, move the old `world` folder somewhere safe, unzip the backup into the server folder, then start again with the same mods and Minecraft version.
+
+## Settings
+
 Turn modules off in `config/tetracubed/config.json`. Keep the token private.
 
 ## Build
 
 ```bash
-./gradlew build    # needs Java 21; the jar lands in build/libs/
+./gradlew build    # needs Java 25; jars land in versions/*/build/libs/
 ```
+
+To add a Minecraft version, list it in `settings.gradle` and add `versions/<version>/gradle.properties`.
 
 Pushing a tag such as `mod-v0.1.0` publishes the jar as a GitHub release.

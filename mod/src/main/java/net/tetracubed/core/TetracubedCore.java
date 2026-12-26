@@ -16,7 +16,8 @@ public class TetracubedCore implements DedicatedServerModInitializer {
             "status", Status::register,
             "announcements", Announcements::register,
             "sessions", Sessions::register,
-            "safe_stop", SafeStop::register);
+            "safe_stop", SafeStop::register,
+            "backups", Backups::register);
 
     @Override
     public void onInitializeServer() {

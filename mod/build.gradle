@@ -1,23 +1,38 @@
 plugins {
-    id 'fabric-loom' version '1.13.6'
+    id 'net.fabricmc.fabric-loom' version '1.19.7' apply false
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.7' apply false
 }
 
-group = 'net.tetracubed'
-version = "${mod_version}+${minecraft_version}"
+subprojects {
+    def minecraftVersion = project.name
+    def javaVersion = project.java_version as int
+    // Minecraft stopped obfuscating its code in 26.1, so older versions need remapping.
+    def remap = minecraftVersion.startsWith('1.')
 
-dependencies {
-    minecraft "com.mojang:minecraft:${minecraft_version}"
-    mappings loom.officialMojangMappings()
-    modImplementation "net.fabricmc:fabric-loader:${loader_version}"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-}
+    apply plugin: remap ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
 
-processResources {
-    def values = [version: version, minecraft: minecraft_version]
-    inputs.properties values
-    filesMatching('fabric.mod.json') { expand values }
-}
+    group = 'net.tetracubed'
+    version = "${mod_version}+${minecraftVersion}"
+    base.archivesName = 'tetracubed-core'
 
-java {
-    toolchain.languageVersion = JavaLanguageVersion.of(21)
+    sourceSets.main {
+        java.srcDirs = [rootProject.file('src/main/java')]
+        resources.srcDirs = [rootProject.file('src/main/resources')]
+    }
+
+    dependencies {
+        def mod = remap ? 'modImplementation' : 'implementation'
+        minecraft "com.mojang:minecraft:${minecraftVersion}"
+        if (remap) mappings loom.officialMojangMappings()
+        add(mod, "net.fabricmc:fabric-loader:${loader_version}")
+        add(mod, "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}")
+    }
+
+    processResources {
+        def values = [version: project.version, minecraft: minecraftVersion, java: javaVersion]
+        inputs.properties values
+        filesMatching('fabric.mod.json') { expand values }
+    }
+
+    tasks.withType(JavaCompile).configureEach { options.release = javaVersion }
 }

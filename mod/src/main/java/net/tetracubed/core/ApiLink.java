@@ -3,6 +3,7 @@ package net.tetracubed.core;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -118,21 +119,13 @@ public class ApiLink {
         JsonObject body = gson.toJsonTree(status).getAsJsonObject();
         body.add("events", gson.toJsonTree(batch));
         try {
-            HttpResponse<String> response = http.send(
-                    HttpRequest.newBuilder(URI.create(config.api_url() + "/mod/report"))
-                            .timeout(Duration.ofSeconds(8))
-                            .header("Authorization", "Bearer " + config.token())
-                            .header("Content-Type", "application/json")
-                            .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body)))
-                            .build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) throw new IllegalStateException("HTTP " + response.statusCode());
+            JsonObject reply = post("/mod/report", body);
 
             // By identity: an equal event queued during the request must survive.
             events.removeIf(event -> batch.stream().anyMatch(sent -> sent == event));
             if (failing) TetracubedCore.LOG.info("Tetracubed API is reachable again");
             failing = false;
-            if (server != null) run(server, gson.fromJson(response.body(), JsonObject.class));
+            if (server != null) run(server, reply);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
@@ -140,6 +133,23 @@ public class ApiLink {
             if (!failing) TetracubedCore.LOG.warn("Can't reach the Tetracubed API, will keep trying: {}", e.toString());
             failing = true;
         }
+    }
+
+    /** Call the API and wait for the reply. Never use this on the server thread. */
+    JsonObject post(String path, Object body) throws IOException, InterruptedException {
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(config.api_url() + path))
+                        .timeout(path.equals("/mod/report") ? Duration.ofSeconds(8) : Duration.ofMinutes(2))
+                        .header("Authorization", "Bearer " + config.token())
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body)))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IOException("the API replied HTTP " + response.statusCode() + " "
+                    + response.body().substring(0, Math.min(200, response.body().length())));
+        }
+        return gson.fromJson(response.body(), JsonObject.class);
     }
 
     private void run(MinecraftServer server, JsonObject reply) {
