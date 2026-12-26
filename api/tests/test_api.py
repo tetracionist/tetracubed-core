@@ -462,6 +462,24 @@ class SharingTest(unittest.TestCase):
             REAL_LOAD("home")
 
 
+class OneAtATimeTest(unittest.TestCase):
+    def test_pulumi_jobs_wait_their_turn(self):
+        running, most = [], []
+        def job(*_, **__):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.05)
+            running.pop()
+            return mock.Mock(returncode=0)
+        with mock.patch.object(operations.subprocess, "run", side_effect=job):
+            threads = [threading.Thread(target=operations.provision, args=("start", w)) for w in "abc"]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(most, [1, 1, 1])
+
+
 class ApiTest(unittest.TestCase):
     def setUp(self):
         for state in (operations._latest, mod_link._reports, mod_link._commands):

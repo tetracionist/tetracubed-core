@@ -30,6 +30,7 @@ class Operation:
 
 _latest: dict[str, Operation] = {}
 _lock = threading.Lock()
+_pulumi = threading.Lock()  # one Pulumi job at a time: it's heavy, and the server is small
 
 
 def latest(name: str) -> Operation | None:
@@ -69,7 +70,8 @@ def provision(action: str, *args: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         result = Path(tmp) / "result.json"
         script = Path(__file__).with_name("provision.py")
-        process = subprocess.run([sys.executable, str(script), action, *args, "--result", str(result)])
+        with _pulumi:
+            process = subprocess.run([sys.executable, str(script), action, *args, "--result", str(result)])
         if not result.exists():
             return {"error": f"{action} was interrupted (exit code {process.returncode})"}
         return json.loads(result.read_text())
