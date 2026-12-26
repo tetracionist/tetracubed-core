@@ -3,7 +3,6 @@ that it reports in, backs up and stops safely. Run through build.sh --test.
 
 Covers everything that touches Minecraft except player events (joins, deaths...).
 """
-import glob
 import http.server
 import io
 import json
@@ -72,12 +71,6 @@ def get_json(url):
         return json.load(response)
 
 
-def java_for(version):
-    major = 21 if version.startswith("1.") else 25
-    homes = [os.getenv(f"JAVA_HOME_{major}_X64"), *glob.glob(f"/usr/lib/jvm/java-{major}-openjdk*")]
-    return next((f"{home}/bin/java" for home in homes if home), "java")
-
-
 def main():
     api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StandInApi)
     threading.Thread(target=api.serve_forever, daemon=True).start()
@@ -101,7 +94,7 @@ def main():
 
         with open(folder / "log.txt", "w") as log:
             server = subprocess.Popen(
-                [java_for(VERSION), "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
+                [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
                 env={**os.environ, "TETRACUBED_API_URL": f"http://127.0.0.1:{api.server_port}", "TETRACUBED_TOKEN": "test"})
 

@@ -7,15 +7,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-OLDEST=26.2       # every stable release from here up...
-ALSO='1.21.10'    # ...plus these
+OLDEST=26.2   # every stable release from here up is supported
 
 fetch() { curl -fsSL --retry 3 "$1"; }
 
 if [ "${1:-}" = --list ]; then
-  newer=$(fetch https://meta.fabricmc.net/v2/versions/game | jq -r '.[] | select(.stable) | .version' \
-    | { cat; echo "$OLDEST"; } | sort -Vu | sed -n "/^${OLDEST//./\\.}\$/,\$p")
-  printf '%s\n' $ALSO $newer | jq -Rnc '[inputs]'
+  fetch https://meta.fabricmc.net/v2/versions/game | jq -r '.[] | select(.stable) | .version' \
+    | { cat; echo "$OLDEST"; } | sort -Vu | sed -n "/^${OLDEST//./\\.}\$/,\$p" | jq -Rnc '[inputs]'
   exit
 fi
 

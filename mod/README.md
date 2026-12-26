@@ -1,6 +1,6 @@
 # Tetracubed Core mod
 
-A server-side Fabric mod that connects a Minecraft server to the Tetracubed API. Players don't install anything. Built for Minecraft **1.21.10** and every stable release from **26.2** up; [download](https://github.com/tetracionist/tetracubed-core/releases) the jar that ends in your server's version.
+A server-side Fabric mod that connects a Minecraft server to the Tetracubed API. Players don't install anything. Built for every stable Minecraft release from **26.2** up; [download](https://github.com/tetracionist/tetracubed-core/releases) the jar that ends in your server's version.
 
 | Module | What it does |
 |---|---|
@@ -62,7 +62,7 @@ Turn modules off in `config/tetracubed/config.json`. Keep the token private.
 
 ## Build
 
-Needs Java 25 (plus Java 21 to test 1.21.10), `jq` and Python.
+Needs Java 25, `jq` and Python.
 
 ```bash
 ./build.sh 26.2          # the jar lands in build/libs/
@@ -70,7 +70,7 @@ Needs Java 25 (plus Java 21 to test 1.21.10), `jq` and Python.
 ./build.sh --list        # every supported version
 ```
 
-`OLDEST` and `ALSO` in `build.sh` set which versions are supported.
+`OLDEST` in `build.sh` sets the oldest supported version.
 
 ## Releases
 
