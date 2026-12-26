@@ -1,4 +1,5 @@
 """Run with: uv run python -m unittest discover tests"""
+import base64
 import hashlib
 import json
 import os
@@ -257,55 +258,133 @@ class WatcherTest(unittest.TestCase):
 
 
 class FakeS3:
-    """Just enough S3 for backups.py. objects maps key -> (time, size)."""
+    """Just enough S3 for backups.py. objects maps key -> (time, contents)."""
+
+    exceptions = mock.Mock(NoSuchKey=KeyError)
 
     def __init__(self):
-        self.objects, self.links, self.stored_size = {}, [], None
+        self.objects, self.links = {}, []
 
     def get_paginator(self, _):
         return mock.Mock(paginate=lambda Bucket, Prefix: [{"Contents": [
-            {"Key": k, "LastModified": t, "Size": n}
-            for k, (t, n) in self.objects.items() if k.startswith(Prefix)
+            {"Key": k, "LastModified": t, "Size": len(body)}
+            for k, (t, body) in self.objects.items() if k.startswith(Prefix)
         ]}])
-
-    def list_multipart_uploads(self, **_):
-        return {}
-
-    def create_multipart_upload(self, **_):
-        return {"UploadId": "u"}
 
     def generate_presigned_url(self, method, Params, ExpiresIn):
         self.links.append(Params)
-        return "https://link"
+        return f"{method}:{Params['Key']}"
 
-    def complete_multipart_upload(self, Key, **_):
-        self.objects[Key] = (datetime.now(timezone.utc), self.stored_size)
+    def put_object(self, Key, Body, **_):
+        self.objects[Key] = (datetime.now(timezone.utc), Body)
 
-    def head_object(self, Key, **_):
-        return {"ContentLength": self.objects[Key][1]}
+    def get_object(self, Key, **_):
+        return {"Body": mock.Mock(read=lambda: self.objects[Key][1])}
 
     def delete_object(self, Key, **_):
         del self.objects[Key]
+
+    def delete_objects(self, Delete, **_):
+        for item in Delete["Objects"]:
+            del self.objects[item["Key"]]
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class BackupsTest(unittest.TestCase):
     def setUp(self):
         backups._states.clear()
+        backups._files.clear()
         mod_link._commands.clear()
         self.s3 = FakeS3()
         self.enterContext(mock.patch.object(backups, "_s3", return_value=(self.s3, "bucket")))
         self.enterContext(mock.patch.object(mod_link, "notify"))
         self.world = World(name="friend", external=True, backup_hours=24)
 
-    def existing(self, kind, days_ago, world="friend"):
-        time = datetime.now(timezone.utc) - timedelta(days=days_ago)
-        self.s3.objects[f"{world}/{kind}-{days_ago}.zip"] = (time, 1)
+    def back_up(self, files, days_ago=0, kind=None, upload=True, world=None):
+        """files maps path -> contents. Returns the hashes that had to be uploaded."""
+        world = world or self.world
+        backups.state(world).asked = True
+        listed = {path: [sha(text), len(text)] for path, text in files.items()}
+        needed = backups.begin(world, listed)["upload"]
+        if kind:
+            backups.state(world).upload["kind"] = kind
+        when = datetime.now(timezone.utc) - timedelta(days=days_ago)
+        for key in backups.upload_links(world, needed).values() if upload else ():
+            text = next(text for text in files.values() if sha(text) in key)
+            self.s3.objects[key.split(":")[1]] = (when, text.encode())
+        name = backups.finish(world)
+        self.s3.objects[f"{world.name}/{name}"] = (when, self.s3.objects.pop(f"{world.name}/{name}")[1])
+        self.s3.objects[f"{world.name}/{kind or 'x'}-{days_ago}.json"] = self.s3.objects.pop(f"{world.name}/{name}")
+        return needed
 
-    def back_up(self, size=100, stored=None):
+    def stored(self, prefix="friend/files/"):
+        return {key for key in self.s3.objects if key.startswith(prefix)}
+
+    def test_only_changed_files_are_uploaded(self):
+        first = self.back_up({"world/level.dat": "a", "world/region/r.0.0.mca": "b", "ops.json": "[]"}, kind="daily")
+        self.assertEqual(len(first), 3)
+        second = self.back_up({"world/level.dat": "a2", "world/region/r.0.0.mca": "b", "ops.json": "[]"}, kind="weekly")
+        self.assertEqual(second, [sha("a2")])
+        self.assertEqual(backups.files_in(self.world, "daily-0.json")["world/level.dat"], [sha("a"), 1])
+        links = backups.download_links(self.world, "weekly-0.json", [sha("a2")])
+        self.assertEqual(links, {sha("a2"): f"get_object:friend/files/{sha('a2')}"})
+        with self.assertRaises(backups.BackupError):
+            backups.download_links(self.world, "weekly-0.json", [sha("a")])  # not in that backup
+
+    def test_old_backups_go_by_count_and_their_unused_files_with_them(self):
+        other = World(name="friend-two", external=True, backup_hours=24)
+        self.back_up({"world/level.dat": "theirs"}, days_ago=999, kind="daily", world=other)
+        for day in range(9, 0, -1):
+            self.back_up({"world/level.dat": f"day {day}", "world/same": "same"}, days_ago=day, kind="daily")
+        for day in (300, 200, 100, 3):  # old, but still among the newest four
+            self.back_up({"world/level.dat": f"week {day}"}, days_ago=day, kind="weekly")
+        self.back_up({"world/level.dat": "today", "world/same": "same"}, kind="daily")
+        names = self.stored("friend/daily") | self.stored("friend/weekly")
+        self.assertEqual(sum("daily" in name for name in names), 7)
+        self.assertNotIn("friend/daily-7.json", names)
+        self.assertEqual(sum("weekly" in name for name in names), 4)
+        self.assertNotIn(f"friend/files/{sha('day 8')}", self.stored())
+        for kept in ("day 6", "week 300", "same", "today"):
+            self.assertIn(f"friend/files/{sha(kept)}", self.stored())
+        self.assertEqual(len(self.stored("friend-two/")), 2)
+
+    def test_incomplete_upload_is_rejected_and_nothing_is_recorded_or_deleted(self):
+        for day in range(9, 0, -1):
+            self.back_up({"world/level.dat": f"day {day}"}, days_ago=day, kind="daily")
+        before = set(self.s3.objects)
+        with self.assertRaises(backups.BackupError):
+            self.back_up({"world/level.dat": "new"}, upload=False)
+        self.assertEqual(set(self.s3.objects), before)
+        self.assertTrue(backups.state(self.world).played)
+
+    def test_uploads_must_be_requested_safe_and_within_the_limit(self):
+        good = {"world/level.dat": [sha("a"), 1]}
+        with self.assertRaises(backups.BackupError):
+            backups.begin(self.world, good)
+        for bad in (
+            {"world/../../etc/passwd": [sha("a"), 1]}, {"/world/x": [sha("a"), 1]}, {"mods/x.jar": [sha("a"), 1]},
+            {"world/x": ["../x", 1]}, {"world/x": [sha("a"), 21 * 10**9]}, {},
+        ):
+            backups.state(self.world).asked = True
+            with self.subTest(bad), self.assertRaises(backups.BackupError):
+                backups.begin(self.world, bad)
+
+    def test_links_only_accept_the_agreed_contents(self):
         backups.state(self.world).asked = True
-        self.s3.stored_size = size if stored is None else stored
-        backups.begin(self.world, size)
-        backups.finish(self.world, ["etag"])
+        backups.begin(self.world, {"world/level.dat": [sha("abc"), 3]})
+        backups.upload_links(self.world, [sha("abc")])
+        self.assertEqual(self.s3.links[-1]["ContentLength"], 3)
+        self.assertEqual(base64.b64decode(self.s3.links[-1]["ChecksumSHA256"]).hex(), sha("abc"))
+        with self.assertRaises(backups.BackupError):
+            backups.upload_links(self.world, [sha("other")])
+
+    def test_a_file_being_uploaded_elsewhere_is_not_removed(self):
+        self.s3.objects[f"friend/files/{sha('in progress')}"] = (datetime.now(timezone.utc), b"x")
+        self.back_up({"world/level.dat": "a"}, kind="daily")
+        self.assertIn(f"friend/files/{sha('in progress')}", self.stored())
 
     def asked(self, **report):
         """Send a report and see whether the mod is told to back up."""
@@ -316,48 +395,10 @@ class BackupsTest(unittest.TestCase):
         backups.on_report(self.world, mod_link.Report(**report))
         return bool(mod_link._commands.pop("friend", []))
 
-    def test_old_backups_go_by_count_and_other_worlds_are_untouched(self):
-        for day in range(1, 9):
-            self.existing("daily", day)
-        for day in (3, 100, 200, 300):  # old, but still among the newest four
-            self.existing("weekly", day)
-        self.existing("daily", 999, world="friend-two")
-        self.back_up()
-        names = list(self.s3.objects)
-        self.assertEqual(sum(n.startswith("friend/daily") for n in names), 7)
-        self.assertNotIn("friend/daily-8.zip", names)
-        self.assertEqual(sum(n.startswith("friend/weekly") for n in names), 4)
-        self.assertIn("friend-two/daily-999.zip", names)
-
-    def test_incomplete_upload_is_rejected_and_nothing_old_is_deleted(self):
-        for day in range(1, 9):
-            self.existing("daily", day)
-        self.existing("weekly", 1)
-        before = set(self.s3.objects)
-        with self.assertRaises(backups.BackupError):
-            self.back_up(size=100, stored=99)
-        self.assertEqual(set(self.s3.objects), before)
-
-    def test_uploads_must_be_requested_and_within_the_limit(self):
-        with self.assertRaises(backups.BackupError):
-            backups.begin(self.world, 100)
-        backups.state(self.world).asked = True
-        with self.assertRaises(backups.BackupError):
-            backups.begin(self.world, 21 * 10**9)
-
-    def test_links_are_locked_to_the_agreed_size(self):
-        backups.state(self.world).asked = True
-        backups.begin(self.world, backups.PART_SIZE + 5)
-        backups.part_link(self.world, 2)
-        self.assertEqual(self.s3.links[-1]["ContentLength"], 5)
-        for number in (0, 3):
-            with self.assertRaises(backups.BackupError):
-                backups.part_link(self.world, number)
-
     def test_backs_up_when_due_but_only_if_someone_has_played(self):
         self.assertTrue(self.asked())        # never backed up
         self.assertFalse(self.asked())       # asked already; wait before retrying
-        self.back_up()
+        self.back_up({"world/level.dat": "a"})
         s = backups.state(self.world)
         s.next_try = datetime.now(timezone.utc)
         self.assertFalse(self.asked(players=["Sam"]))  # too soon
@@ -368,7 +409,7 @@ class BackupsTest(unittest.TestCase):
 
     def test_failed_upload_is_retried(self):
         backups.state(self.world).asked = True
-        backups.begin(self.world, 100)       # and never finished
+        backups.begin(self.world, {"world/level.dat": [sha("a"), 1]})  # and never finished
         self.assertTrue(self.asked())
 
 
@@ -379,7 +420,6 @@ class SharingTest(unittest.TestCase):
         self.record = sharing.Record()
         self.enterContext(mock.patch.object(sharing, "_load", side_effect=lambda _: self.record.model_copy()))
         self.enterContext(mock.patch.object(sharing, "_save", side_effect=lambda _, r: setattr(self, "record", r)))
-        self.enterContext(mock.patch.object(backups, "link", side_effect=lambda key: key))
         self.submit = self.enterContext(mock.patch.object(operations, "submit"))
         self.worlds = worlds_from({"home": {"external": True}, "away": {"shares": "home"}})
 
@@ -402,13 +442,17 @@ class SharingTest(unittest.TestCase):
             self.upload("away", "wrong.zip")
         self.assertEqual(self.upload("home", "1.zip"), 1)
         sharing.check_start(self.worlds["away"])
-        self.assertEqual(self.open("away")["download"], "home/1.zip")
+        self.assertTrue(self.open("away")["download"])
 
         self.submit.reset_mock()
         self.assertFalse(self.open("home", version=1)["open"])  # and asks for it back
         self.submit.assert_called_once_with(self.worlds["away"], "pause")
         self.assertEqual(self.upload("away", "2.zip"), 2)
-        self.assertEqual(self.open("home", version=1)["download"], "home/2.zip")
+        self.assertTrue(self.open("home", version=1)["download"])
+        with mock.patch.object(backups, "files_in", side_effect=lambda world, name: name):
+            self.assertEqual(sharing.newest_files(self.worlds["home"]), "2.zip")
+            with self.assertRaises(sharing.NotYours):
+                sharing.newest_files(self.worlds["away"])
         self.assertEqual(self.record.holder, "home")
 
     def test_the_newest_copy_is_never_replaced(self):
@@ -433,7 +477,7 @@ class SharingTest(unittest.TestCase):
 
     def test_a_download_that_failed_is_offered_again(self):
         self.record = sharing.Record(holder="home", version=3, file="3.zip")
-        self.assertEqual(self.open("home", version=2)["download"], "home/3.zip")
+        self.assertTrue(self.open("home", version=2)["download"])
 
     def test_ecs_must_match_home(self):
         self.record = sharing.Record(version=1, file="1.zip", minecraft="26.2", content=["create"])
@@ -504,7 +548,7 @@ class ApiTest(unittest.TestCase):
             ("get", "/worlds"), ("get", "/worlds/creative"), ("post", "/worlds/creative/start"),
             ("post", "/worlds/creative/stop"), ("get", "/worlds/creative/mod-code"),
             ("get", "/worlds/creative/backups"), ("post", "/worlds/creative/backups"),
-            ("get", "/worlds/creative/backups/x"), ("post", "/tetracubed/start"), ("post", "/tetracubed/stop"), ("get", "/tetracubed/resources"),
+            ("post", "/tetracubed/start"), ("post", "/tetracubed/stop"), ("get", "/tetracubed/resources"),
         ):
             # A mod token must not work as a login either.
             for headers in ({}, {"Authorization": f"Bearer {mod_link.mod_token(self.worlds['friend'])}"}):
@@ -605,7 +649,7 @@ class ApiTest(unittest.TestCase):
                                      headers={"Authorization": f"Bearer {token}"}, **kwargs).status_code
         self.assertEqual(post("/mod/report", json={"players": ["Sam"]}), 200)
         self.assertEqual(post("/mod/report", token="friend.wrong", json={}), 401)
-        self.assertEqual(post("/mod/report", data=b"x" * 1_000_001), 413)
+        self.assertEqual(post("/mod/report", data=b"x" * 8_000_001), 413)
         self.assertEqual(post("/mod/report", data=iter([b"x"])), 413)  # size not given
         self.assertEqual(post("/worlds/creative/start"), 404)
         self.assertEqual(self.world("friend")["players"]["names"], ["Sam"])

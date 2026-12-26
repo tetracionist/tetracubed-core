@@ -8,7 +8,7 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `announcements` | Sends ready, join, leave, death and advancement messages to Discord |
 | `sessions` | Posts a recap when the server stops or has been empty for 5 minutes |
 | `safe_stop` | Before a stop: counts down, disconnects players, saves, then tells the API |
-| `backups` | Uploads a zip of the world to S3 when the API asks |
+| `backups` | Uploads the world's changed files to S3 when the API asks |
 | `sharing` | Lets the world be hosted on ECS while this server is off. Off unless you turn it on |
 
 ## How it works
@@ -53,8 +53,8 @@ services:
 
 For a world that's sometimes hosted on ECS. Turn it on by adding `"sharing": true` to `modules` in `config/tetracubed/config.json`.
 
-- **When this server starts**, the mod checks with the API before Minecraft opens the world. If ECS has it, players there get a 5-minute warning, ECS uploads the world, and this server downloads it. The start waits for that.
-- **When this server stops**, it uploads the world after the final save, so wait for the window to close by itself.
+- **When this server starts**, the mod checks with the API before Minecraft opens the world. If ECS has it, players there get a 5-minute warning, ECS uploads what changed, and this server downloads it. The start waits for that.
+- **When this server stops**, it uploads what changed after the final save, so wait for the window to close by itself.
 - **On ECS**, the world only opens with the same Minecraft version and the same content mods. The whitelist and bans are copied over; ops are not.
 - **If the API can't be reached**, the world opens after 30 seconds anyway, and nothing is uploaded until it's back.
 - A world that might hold changes nobody else has is never deleted. It's moved to `world-before-<time>` in the server folder.
@@ -65,11 +65,11 @@ The mod stays quiet. Problems go to the API's log, not this server's console, an
 
 ## Backups
 
-Turned on per world with `backup_hours` in the API's `worlds.json`. The mod saves the world, pauses saving while it zips, then uploads using short-lived links, so this server never has AWS keys. An upload is limited to `backup_upload_mbps` so players don't lag, and it needs free disk space for a second copy of the world.
+Turned on per world with `backup_hours` in the API's `worlds.json`. The mod saves the world and works out which files have changed since the last backup. It uploads only those, using short-lived links, so this server never has AWS keys. Uploads are limited to `backup_upload_mbps` so players don't lag. The first backup sends everything; after that it needs free disk space only for the files that changed.
 
 **Included:** the world, whitelist, ops and player bans. **Not included:** mods, `config/` and `server.properties` (they can contain passwords), and Distant Horizons' cache.
 
-**To restore:** stop the server, move the old `world` folder somewhere safe, unzip the backup into the server folder, then start again with the same mods and Minecraft version.
+**To restore:** on a computer that's logged in to Pulumi, run `uv run python backups.py <world> <backup> <folder>` in `api/` (`GET /worlds/<world>/backups` lists them). Then stop the server, move the old `world` folder somewhere safe, copy the folder's contents into the server folder, and start again with the same mods and Minecraft version.
 
 ## Settings
 

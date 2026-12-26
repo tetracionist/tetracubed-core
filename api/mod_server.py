@@ -22,7 +22,7 @@ from worlds import World
 # Outside the app folder, which every deploy overwrites. Losing this file means
 # sending everyone a new code.
 CERTIFICATE = Path.home() / ".config/tetracubed/mod-link.pem"
-MAX_BODY = 1_000_000
+MAX_BODY = 8_000_000  # a big world's list of files
 
 
 def certificate() -> Path:
@@ -72,7 +72,7 @@ def start(app: FastAPI) -> uvicorn.Server | None:
     try:
         server = uvicorn.Server(uvicorn.Config(
             SmallBodies(app), host="0.0.0.0", port=int(address.rpartition(":")[2]), log_level="warning",
-            ssl_certfile=certificate(), limit_concurrency=100, lifespan="off",
+            ssl_certfile=certificate(), limit_concurrency=30, lifespan="off",
         ))
     except Exception as e:  # the rest of the API must still start
         logger.error(f"Mods can't connect. PUBLIC_ADDRESS must look like 1.2.3.4:8443 ({type(e).__name__}: {e})")

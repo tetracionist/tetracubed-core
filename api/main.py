@@ -252,11 +252,6 @@ def set_backup_hours(name: str, schedule: BackupSchedule):
     return {"message": f"{name} now backs up every {schedule.hours} hours"}
 
 
-@app.get("/worlds/{name}/backups/{backup}", dependencies=[LoggedIn])
-def download_backup(name: str, backup: str):
-    return {"url": backups.download_link(find_world(name), backup)}
-
-
 @app.get("/logs", dependencies=[LoggedIn])
 def get_logs(after: int = 0):
     """For the bot, which copies them to a private Discord channel."""
@@ -295,16 +290,15 @@ def open_world(copy: sharing.Opening, world: ModWorld):
 
 
 class BackupBegin(BaseModel):
-    size: int
+    files: dict[str, tuple[str, int]]  # path -> sha256, size
     shared: bool = False  # the finished world, now that it's closed
 
 
-class BackupPart(BaseModel):
-    number: int
+class Hashes(BaseModel):
+    hashes: list[str] = Field(max_length=1000)
 
 
 class BackupFinish(BaseModel):
-    etags: list[str] = Field(max_length=10_000)
     shared: bool = False
     minecraft: str = Field(default="", max_length=64)
     content: list[str] = Field(default=[], max_length=2000)
@@ -315,20 +309,33 @@ class BackupFinish(BaseModel):
 def backup_begin(body: BackupBegin, world: ModWorld):
     if body.shared:
         sharing.check_holder(world)
-    return backups.begin(world, body.size, body.shared)
+    return backups.begin(world, body.files, body.shared)
 
 
-@mod_app.post("/mod/backup/part")
-def backup_part(body: BackupPart, world: ModWorld):
-    return {"url": backups.part_link(world, body.number)}
+@mod_app.post("/mod/backup/links")
+def backup_links(body: Hashes, world: ModWorld):
+    return {"links": backups.upload_links(world, body.hashes)}
 
 
 @mod_app.post("/mod/backup/finish")
 def backup_finish(body: BackupFinish, world: ModWorld):
-    file = backups.finish(world, body.etags)
+    if body.shared:
+        sharing.check_holder(world)
+    name = backups.finish(world)
     if not body.shared:
         return {}
-    return {"version": sharing.uploaded(world, file, body.minecraft, body.content, body.whitelist)}
+    return {"version": sharing.uploaded(world, name, body.minecraft, body.content, body.whitelist)}
+
+
+@mod_app.post("/mod/world/files")
+def world_files(world: ModWorld):
+    """The newest copy of a shared world, for the server that's about to open it."""
+    return {"files": sharing.newest_files(world)}
+
+
+@mod_app.post("/mod/world/links")
+def world_links(body: Hashes, world: ModWorld):
+    return {"links": sharing.newest_links(world, body.hashes)}
 
 
 @app.post("/worlds/{name}/release", dependencies=[LoggedIn])

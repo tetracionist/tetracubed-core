@@ -3,9 +3,9 @@ that it reports in, backs up and stops safely. Run through build.sh --test.
 
 Covers everything that touches Minecraft except player events (joins, deaths...).
 """
+import base64
 import hashlib
 import http.server
-import io
 import json
 import os
 import shutil
@@ -17,7 +17,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-import zipfile
 from pathlib import Path
 
 VERSION, FABRIC_API = sys.argv[1:]
@@ -26,7 +25,8 @@ LOADER = next(line.split("=")[1].strip() for line in open(HERE / "gradle.propert
 
 seen = {}            # what the mod has done so far
 commands = []        # what to tell it next
-backup = io.BytesIO()
+listed = {}     # path -> [sha256, size], as the mod described its world
+uploaded = {}   # sha256 -> size
 storage_port = None
 
 
@@ -42,15 +42,24 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
             reply = {"commands": commands[:]}
             commands.clear()
         elif self.path == "/mod/backup/begin":
-            reply = {"part_size": 1 << 20}
-        elif self.path == "/mod/backup/part":
-            reply = {"url": f"http://127.0.0.1:{storage_port}/upload"}
+            listed.update(body["files"])
+            if not uploaded:   # the first backup: everything is new
+                reply = {"upload": sorted({sha for sha, _ in body["files"].values()})}
+            else:              # the second: only what has changed
+                reply = {"upload": sorted({sha for sha, _ in body["files"].values()} - uploaded.keys())}
+                seen["changed"] = reply["upload"]
+        elif self.path == "/mod/backup/links":
+            reply = {"links": {sha: f"http://127.0.0.1:{storage_port}/{sha}" for sha in body["hashes"]}}
         elif self.path == "/mod/backup/finish":
-            seen["backup"] = True
+            seen["second backup" if "backup" in seen else "backup"] = True
         self.answer(json.dumps(reply).encode())
 
     def do_PUT(self):
-        backup.write(self.rfile.read(int(self.headers["Content-Length"])))
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        sha = hashlib.sha256(data).hexdigest()
+        # What S3 checks: the contents match the name and the checksum sent with them.
+        assert self.path == f"/{sha}" and base64.b64decode(self.headers["x-amz-checksum-sha256"]).hex() == sha
+        uploaded[sha] = len(data)
         self.answer(b"")
 
     def answer(self, data):
@@ -131,9 +140,17 @@ def main():
             time.sleep(4)  # let it pause
             commands.append({"type": "backup", "upload_mbps": 1000})
             wait_for("backup", 60)
-            files = zipfile.ZipFile(backup).namelist()
-            assert "world/level.dat" in files and any(f.endswith(".mca") for f in files), files
-            assert "world/session.lock" not in files
+            assert "world/level.dat" in listed and any(f.endswith(".mca") for f in listed), list(listed)
+            assert "world/session.lock" not in listed
+            assert all(uploaded.get(sha) == size for sha, size in listed.values()), "not every file arrived"
+            first = len(uploaded)
+            server.stdin.write("time set 1000\n")  # changes level.dat and little else
+            server.stdin.flush()
+            time.sleep(1)
+            commands.append({"type": "backup", "upload_mbps": 1000})
+            wait_for("second backup", 60)
+            assert 0 < len(seen["changed"]) < first / 2, f"{len(seen['changed'])} of {first} files were sent again"
+            print(f"  ok: second backup sent {len(seen['changed'])} of {first} files")
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
             server.stdin.write("stop\n")

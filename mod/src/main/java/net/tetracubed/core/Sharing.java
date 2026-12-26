@@ -15,14 +15,14 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.Comparator;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.stream.Stream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -31,8 +31,8 @@ import net.minecraft.server.MinecraftServer;
 
 /**
  * For a world that's hosted in two places, one at a time. Before Minecraft opens
- * the world, waits for the API to agree and downloads the newest copy if this one
- * is older. Once the world has closed, uploads it so the other side can open it.
+ * the world, waits for the API to agree and downloads whatever has changed if this
+ * copy is older. Once the world has closed, uploads it so the other side can open it.
  *
  * Off unless "sharing" is turned on. A world that might have unshared changes is
  * never deleted, only moved aside.
@@ -44,6 +44,7 @@ final class Sharing {
     /** Kept inside the world folder, so it always describes the copy it's in. */
     static final String MARKER = "tetracubed.json";
     private static final int RETRY_SECONDS = 10;
+    private static final int LINKS_AT_ONCE = 200;
     private static final int OFFLINE_SECONDS = 30; // then open without the API
 
     /** held: opened here and not uploaded since, so it may be the only up-to-date copy. */
@@ -86,7 +87,7 @@ final class Sharing {
                 offlineSince = System.nanoTime();
                 problem = "";
                 if (reply.get("open").getAsBoolean()) {
-                    if (reply.has("download")) install(reply, marker);
+                    if (reply.has("download")) install(link, reply, marker);
                     mark(reply.get("version").getAsInt(), true);
                     ours = true;
                     return;
@@ -128,33 +129,61 @@ final class Sharing {
         return about;
     }
 
-    private static void install(JsonObject reply, Marker marker) throws IOException, InterruptedException {
-        Path zip = ROOT.resolve("tetracubed-world.zip.tmp");
-        Path unpacked = ROOT.resolve("tetracubed-world.tmp");
-        delete(unpacked);
+    /**
+     * Build the newest world next to the current one, then swap them. Files that
+     * haven't changed are copied from the current world; only the rest are downloaded.
+     */
+    private static void install(ApiLink link, JsonObject reply, Marker marker) throws IOException, InterruptedException {
+        JsonObject wanted = link.post("/mod/world/files", Map.of()).getAsJsonObject("files");
+        Path fresh = ROOT.resolve("tetracubed-world.tmp");
+        Backups.deleteTree(fresh);
         try {
-            try (HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build()) {
-                int status = http.send(HttpRequest.newBuilder(URI.create(reply.get("download").getAsString())).build(),
-                        HttpResponse.BodyHandlers.ofFile(zip)).statusCode();
-                if (status != 200) throw new IOException("storage replied HTTP " + status);
+            Map<String, Path> have = new HashMap<>(); // hash -> a file with those contents
+            if (Files.exists(world)) {
+                for (Path file : Backups.files(ROOT, world).values()) have.put(Hashes.of(file).hash(), file);
+                Hashes.save();
             }
-            unzip(zip, unpacked);
-            if (!Files.exists(unpacked.resolve("world/level.dat"))) throw new IOException("the download isn't a world");
+            Map<String, Path> downloads = new LinkedHashMap<>(); // hash -> where to put it
+            List<Path[]> duplicates = new ArrayList<>();         // {downloaded file, another file with the same contents}
+            for (String name : wanted.keySet()) {
+                String hash = wanted.getAsJsonArray(name).get(0).getAsString();
+                Path file = fresh.resolve(name).normalize();
+                if (!file.startsWith(fresh)) throw new IOException("unsafe path in the world: " + name);
+                Files.createDirectories(file.getParent());
+                if (have.containsKey(hash)) Files.copy(have.get(hash), file);
+                else if (downloads.containsKey(hash)) duplicates.add(new Path[] {downloads.get(hash), file});
+                else downloads.put(hash, file);
+            }
+            List<String> missing = List.copyOf(downloads.keySet());
+            try (HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build()) {
+                for (int from = 0; from < missing.size(); from += LINKS_AT_ONCE) {
+                    List<String> batch = missing.subList(from, Math.min(missing.size(), from + LINKS_AT_ONCE));
+                    JsonObject links = link.post("/mod/world/links", Map.of("hashes", batch)).getAsJsonObject("links");
+                    for (String hash : batch) {
+                        Path file = downloads.get(hash);
+                        int status = http.send(HttpRequest.newBuilder(URI.create(links.get(hash).getAsString())).build(),
+                                HttpResponse.BodyHandlers.ofFile(file)).statusCode();
+                        if (status != 200) throw new IOException("storage replied HTTP " + status);
+                        if (!Hashes.read(file).equals(hash)) throw new IOException("a downloaded file was damaged");
+                    }
+                }
+            }
+            for (Path[] duplicate : duplicates) Files.copy(duplicate[0], duplicate[1]);
+            if (!Files.exists(fresh.resolve("world/level.dat"))) throw new IOException("the download isn't a world");
 
             if (Files.exists(world)) {
                 Path old = ROOT.resolve(world.getFileName() + "-before-" + LocalDateTime.now()
                         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss")));
                 Files.move(world, old);
-                Files.move(unpacked.resolve("world"), world);
+                Files.move(fresh.resolve("world"), world);
                 // An uploaded copy is safe in S3. Anything else may be the only one.
-                if (marker.version != null && !marker.held) delete(old);
+                if (marker.version != null && !marker.held) Backups.deleteTree(old);
             } else {
-                Files.move(unpacked.resolve("world"), world);
+                Files.move(fresh.resolve("world"), world);
             }
-            if (Config.SHARED_ON_ECS) copyPlayerLists(unpacked, reply.get("whitelist").getAsBoolean());
+            if (Config.SHARED_ON_ECS) copyPlayerLists(fresh, reply.get("whitelist").getAsBoolean());
         } finally {
-            Files.deleteIfExists(zip);
-            delete(unpacked);
+            Backups.deleteTree(fresh);
         }
     }
 
@@ -168,18 +197,6 @@ final class Sharing {
         String text = Files.exists(SETTINGS) ? Files.readString(SETTINGS) : "";
         Files.writeString(SETTINGS, text.replaceAll("(?m)^white-list=.*\\R?", "").stripTrailing()
                 + "\nwhite-list=" + whitelist + "\n");
-    }
-
-    private static void unzip(Path zip, Path folder) throws IOException {
-        try (ZipInputStream in = new ZipInputStream(Files.newInputStream(zip))) {
-            for (ZipEntry entry; (entry = in.getNextEntry()) != null; ) {
-                Path file = folder.resolve(entry.getName()).normalize();
-                if (!file.startsWith(folder)) throw new IOException("unsafe path in the download: " + entry.getName());
-                if (entry.isDirectory()) continue;
-                Files.createDirectories(file.getParent());
-                Files.copy(in, file);
-            }
-        }
     }
 
     // --- Closing ----------------------------------------------------------------
@@ -250,13 +267,6 @@ final class Sharing {
             mark(version, true);
         } catch (IOException e) {
             // The API then treats it as a copy nobody else has, and keeps it.
-        }
-    }
-
-    private static void delete(Path folder) throws IOException {
-        if (!Files.exists(folder)) return;
-        try (Stream<Path> files = Files.walk(folder)) {
-            for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
         }
     }
 
