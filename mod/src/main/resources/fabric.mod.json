@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "tetracubed-core",
+  "version": "${version}",
+  "name": "Tetracubed Core",
+  "description": "Connects a Minecraft server to the Tetracubed API.",
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": { "server": ["net.tetracubed.core.TetracubedCore"] },
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "~${minecraft}",
+    "java": ">=${java}",
+    "fabric-api": "*"
+  }
+}

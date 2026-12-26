@@ -1,0 +1,101 @@
+name: Mod
+
+# Builds a jar for every supported Minecraft version (see build.sh), boots a real
+# server with each one, and attaches the ones that work to the GitHub release.
+on:
+  pull_request:
+    paths: ["mod/**", ".github/workflows/mod.yml"]
+  push:
+    tags: ["mod-v*"]        # publish a new version of the mod
+  schedule:
+    - cron: "23 5 * * *"    # add jars for new Minecraft versions to the latest release
+  workflow_dispatch:        # the same, on demand
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mod-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.plan.outputs.versions }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versions=$(mod/build.sh --list)
+          tag=
+          case "$GITHUB_EVENT_NAME" in
+            push) tag=$GITHUB_REF_NAME ;;
+            schedule | workflow_dispatch)
+              tag=$(gh release list --limit 100 --json tagName --jq 'map(.tagName | select(startswith("mod-v")))[0] // ""')
+              if [ -z "$tag" ]; then
+                echo "Nothing released yet, so nothing to add to"
+                versions='[]'
+              else
+                jars=$(gh release view "$tag" --json assets --jq '[.assets[].name]')
+                versions=$(jq -nc --argjson all "$versions" --argjson jars "$jars" \
+                  '[$all[] | . as $v | select(any($jars[]; endswith("\($v).jar")) | not)]')
+              fi ;;
+          esac
+          echo "versions=$versions" | tee -a "$GITHUB_OUTPUT"
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.versions != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false      # one broken version shouldn't hold back the others
+      matrix:
+        minecraft: ${{ fromJSON(needs.plan.outputs.versions) }}
+    name: Minecraft ${{ matrix.minecraft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}   # empty means the commit that triggered this
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            25
+      - run: mod/build.sh "$MINECRAFT" --test
+        env:
+          MINECRAFT: ${{ matrix.minecraft }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tetracubed-core-${{ matrix.minecraft }}
+          path: mod/build/libs/*.jar
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.tag != '' && needs.plan.outputs.versions != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: jars
+          merge-multiple: true
+      - run: |
+          shopt -s nullglob
+          jars=(jars/*.jar)
+          [ ${#jars[@]} -gt 0 ] || { echo "No version built successfully"; exit 1; }
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "Tetracubed Core ${TAG#mod-}" \
+              --notes "Download the jar whose name ends in your server's Minecraft version. It also needs Fabric API."
+          gh release upload "$TAG" "${jars[@]}" --clobber
