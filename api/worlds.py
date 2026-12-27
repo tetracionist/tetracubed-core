@@ -66,6 +66,11 @@ class World(BaseModel):
 
     @property
     def stack_name(self) -> str:
+        return f"tetracubed-world-{self.name}"
+
+    @property
+    def old_stack_name(self) -> str:
+        """What its stack was called before. provision.world_stack renames one it finds."""
         return f"world-{self.name}"
 
 
