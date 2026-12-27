@@ -22,10 +22,12 @@ from pathlib import Path
 
 VERSION, FABRIC_API = sys.argv[1:]
 HERE = Path(__file__).parent
+MOD_VERSION = next(line.split("=")[1].strip() for line in open(HERE / "gradle.properties") if line.startswith("mod_version"))
 LOADER = next(line.split("=")[1].strip() for line in open(HERE / "gradle.properties") if line.startswith("loader_version"))
 
 seen = {}            # what the mod has done so far
 commands = []        # what to tell it next
+answers = {}    # id -> what the server said when the mod ran a command for us
 listed = {}     # path -> [sha256, size], as the mod described its world
 uploaded = {}   # sha256 -> size
 storage_port = None
@@ -40,6 +42,8 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
                 seen["status"] = body
             for event in body["events"]:
                 seen[event["type"]] = event["message"]
+                if event["type"] == "result":
+                    answers.update([event["message"].split("\n", 1)])
             reply = {"commands": commands[:]}
             commands.clear()
         elif self.path == "/mod/backup/begin" and uploaded and "dropped" not in seen:
@@ -54,6 +58,8 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
             else:              # the second: only what has changed
                 reply = {"upload": sorted({sha for sha, _ in body["files"].values()} - uploaded.keys())}
                 seen["changed"] = reply["upload"]
+        elif self.path == "/mod/restore/begin":
+            reply = {"restore": False}
         elif self.path == "/mod/backup/links":
             reply = {"links": {sha: f"http://127.0.0.1:{storage_port}/{sha}" for sha in body["hashes"]}}
         elif self.path == "/mod/backup/finish":
@@ -130,7 +136,7 @@ def main():
             server = subprocess.Popen(
                 [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
-                env={**os.environ, "TETRACUBED_CODE": code})
+                env={**os.environ, "TETRACUBED_CODE": code, "TETRACUBED_ENABLE": "commands"})
 
         def wait_for(name, seconds):
             deadline = time.monotonic() + seconds
@@ -160,11 +166,25 @@ def main():
             assert 0 < len(seen["changed"]) < first / 2, f"{len(seen['changed'])} of {first} files were sent again"
             assert "dropped" in seen
             print(f"  ok: second backup survived a dropped connection, and sent {len(seen['changed'])} of {first} files")
+            commands.append({"type": "run", "id": "a", "command": "whitelist list"})
+            commands.append({"type": "run", "id": "b", "command": "op Notch"})
+            wait_for("result", 30)
+            for _ in range(150):  # each answer is sent as soon as its command has run
+                if len(answers) == 2:
+                    break
+                time.sleep(0.2)
+            assert "whitelist" in answers["a"].lower() and answers["b"] == "This mod doesn't run that command", answers
+            print(f"  ok: whitelist command answered: {answers['a']}")
+            assert seen["status"]["mod_version"].startswith(MOD_VERSION), seen["status"]
+            # Backups are on unless turned off. Restore and sharing must be asked for; this test asked for commands.
+            on = set(seen["status"]["modules"])
+            assert {"backups", "commands"} <= on and not {"restore", "sharing"} & on, on
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
             server.stdin.write("stop\n")
             server.stdin.flush()
             assert server.wait(60) == 0, "the server didn't stop cleanly"
+            assert "stopped" in seen, "it never said it was shutting down"
         except Exception:
             print((folder / "log.txt").read_text()[-6000:])
             raise

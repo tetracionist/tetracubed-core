@@ -33,6 +33,7 @@ import operations
 import players
 import provision
 import sharing
+import usage
 import watcher
 from infrastructure.data.datasync_provider import DataSyncExecutionProvider
 from infrastructure.ecs import ecs_service_provider
@@ -142,6 +143,9 @@ class WatcherTest(unittest.TestCase):
     """Runs check() once a minute on a made-up clock."""
 
     def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(usage, "FILE", folder / "usage.json"))
+        mod_link._health.clear()
         operations._latest.clear()
         watcher._watches.clear()
         self.world = World(name="a")
@@ -250,6 +254,35 @@ class WatcherTest(unittest.TestCase):
         said = [line for line in said if "line" in line]
         name = self.world.name
         self.assertEqual(said, [f"🔴 {name} is offline", f"🟢 {name} is online", f"🟢 {name} is online"])
+
+    def test_adds_up_running_time_and_cost(self):
+        self.players = 1
+        self.run_for(61)  # an hour between the first check and the last
+        total = usage.this_month(self.world)
+        self.assertEqual(total["hours"], 1.0)
+        self.assertAlmostEqual(total["cost"], 4 * usage.VCPU_HOUR + 16 * usage.GB_HOUR + usage.IPV4_HOUR, places=2)
+        self.status = watcher.Status("paused")
+        self.minute += 600  # a long gap, such as this API being off, isn't counted
+        self.run_for(30)
+        self.assertEqual(usage.this_month(self.world)["hours"], 1.0)
+
+    def test_a_server_that_vanishes_is_called_a_crash_only_if_it_did_not_say_goodbye(self):
+        name, said = self.world.name, []
+        def went_offline(**last_report):
+            watcher._missed[name] = 0
+            if last_report:
+                mod_link._check_health(name, mod_link.Report(**last_report), 0)
+            with mock.patch.object(players, "current", return_value=None):
+                for _ in range(watcher.MISSES):
+                    watcher.announce(self.world)
+        with mock.patch.object(watcher.logger, "info", side_effect=said.append), \
+                mock.patch.object(watcher.logger, "warning", side_effect=said.append):
+            self.run_for(1)
+            went_offline()                                              # no mod, or an old one
+            went_offline(mod_version="0.5.0")                           # vanished
+            went_offline(mod_version="0.5.0", events=[{"type": "stopped"}])  # shut down properly
+        said = [line.split(name)[1][:28] for line in said if name in line and "line" in line]
+        self.assertEqual(said, [" is offline", " went offline without shutti", " is offline"])
 
     def test_the_old_stack_is_left_alone(self):
         self.status.legacy = True
@@ -416,6 +449,7 @@ class BackupsTest(unittest.TestCase):
 class SharingTest(unittest.TestCase):
     def setUp(self):
         sharing._logged.clear()
+        backups._grants.clear()
         operations._latest.clear()
         self.record = sharing.Record()
         self.enterContext(mock.patch.object(sharing, "_load", side_effect=lambda _: self.record.model_copy()))
@@ -449,10 +483,7 @@ class SharingTest(unittest.TestCase):
         self.submit.assert_called_once_with(self.worlds["away"], "pause")
         self.assertEqual(self.upload("away", "2.zip"), 2)
         self.assertTrue(self.open("home", version=1)["download"])
-        with mock.patch.object(backups, "files_in", side_effect=lambda world, name: name):
-            self.assertEqual(sharing.newest_files(self.worlds["home"]), "2.zip")
-            with self.assertRaises(sharing.NotYours):
-                sharing.newest_files(self.worlds["away"])
+        self.assertEqual(backups.granted(self.worlds["home"]), "2.zip")  # what it may download
         self.assertEqual(self.record.holder, "home")
 
     def test_the_newest_copy_is_never_replaced(self):
@@ -524,9 +555,43 @@ class OneAtATimeTest(unittest.TestCase):
         self.assertEqual(most, [1, 1, 1])
 
 
+class HealthTest(unittest.TestCase):
+    def setUp(self):
+        mod_link._health.clear()
+        self.said = []
+        for level in ("info", "warning"):
+            self.enterContext(mock.patch.object(mod_link.logger, level, side_effect=self.said.append))
+
+    def reports(self, minutes, **report):
+        for second in range(self.now, self.now + minutes * 60, 5):
+            mod_link._check_health("creative", mod_link.Report(memory_max_mb=1000, **report), second)
+        self.now += minutes * 60
+
+    def test_warns_once_about_lag_that_lasts_and_says_when_it_ends(self):
+        self.now = 0
+        self.reports(10, tick_ms=80)                     # empty servers don't tick, so this means nothing
+        self.reports(2, tick_ms=80, players=["Sam"])     # a blip
+        self.reports(1, tick_ms=20, players=["Sam"])
+        self.assertEqual(self.said, [])
+        self.reports(10, tick_ms=80, players=["Sam"])
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("creative is lagging: 80 ms", self.said[0])
+        self.reports(1, tick_ms=20, players=["Sam"])
+        self.assertEqual(self.said[1:], ["creative is running smoothly again"])
+
+    def test_warns_once_when_memory_stays_nearly_full(self):
+        self.now = 0
+        self.reports(2, memory_used_mb=990)
+        self.reports(1, memory_used_mb=500)
+        self.reports(10, memory_used_mb=960)
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("nearly out of memory: 960 of 1000 MB", self.said[0])
+
+
 class OperationLogTest(unittest.TestCase):
     def test_says_what_happened_to_a_world(self):
         world = World(name="creative")
+        mod_link._reports.clear()  # or it waits for a mod another test left connected
         results = {"start": {}, "pause": {"message": "creative paused successfully"},
                    "stop": {"message": "creative isn't running"}}
         said = []
@@ -547,7 +612,7 @@ class OperationLogTest(unittest.TestCase):
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
-        for state in (operations._latest, mod_link._reports, mod_link._commands):
+        for state in (operations._latest, mod_link._reports, mod_link._commands, mod_link._allowed):
             state.clear()
         worlds = worlds_from({"tetracubed": {}, "creative": {}, "friend": {"external": True}})
         self.enterContext(mock.patch.object(main, "WORLDS", worlds))
@@ -751,6 +816,62 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((put("creative", "pause_minutes", 0), put("friend", "backup_hours", 12)), (200, 200))
         self.assertEqual(self.worlds["creative"].pause_minutes, 0)  # the watcher reads it from here
         self.assertEqual(self.world("friend")["settings"], {"backup_hours": 12})
+
+    def test_whitelist_changes_are_run_by_the_mod(self):
+        change = lambda **body: self.http.post("/worlds/creative/whitelist", json=body, headers=self.user)
+        self.assertEqual(self.http.post("/worlds/creative/whitelist", json={"action": "list"}).status_code, 401)
+        self.assertEqual(change(action="add", player="Sam").status_code, 409)  # not online
+        self.report(modules=["backups"])  # its very first report has no version yet
+        refused = change(action="add", player="Sam")
+        self.assertEqual((refused.status_code, "hasn't turned this on" in refused.json()["detail"]), (409, True))
+        self.report(modules=["backups", "commands"])
+        for bad in ({"action": "add"}, {"action": "add", "player": "Sam; stop"}, {"action": "op", "player": "Sam"}):
+            self.assertIn(change(**bad).status_code, (400, 422), bad)
+
+        def mod():  # picks up the command with its next report, runs it, and answers
+            command = {}
+            while not command:
+                time.sleep(0.05)
+                command = next(iter(self.report().json()["commands"]), {})
+            self.assertEqual((command["type"], command["command"]), ("run", "whitelist add Sam"))
+            self.report(events=[{"type": "result", "message": f"{command['id']}\nAdded Sam to the whitelist"}])
+        answering = threading.Thread(target=mod)
+        answering.start()
+        with mock.patch.object(mod_link, "notify") as notify:
+            reply = change(action="add", player="Sam")
+            answering.join(5)
+        self.assertEqual((reply.status_code, reply.json()), (200, {"message": "Added Sam to the whitelist"}))
+        notify.assert_not_called()  # an answer isn't news for Discord
+        with mock.patch.object(mod_link, "ask", side_effect=TimeoutError("creative didn't answer")):
+            self.assertEqual(change(action="list").status_code, 504)
+
+    def test_a_backup_is_restored_at_the_next_start(self):
+        s3 = FakeS3()
+        backups._restores.clear()
+        backups._grants.clear()
+        self.enterContext(mock.patch.object(backups, "_s3", return_value=(s3, "bucket")))
+        self.enterContext(mock.patch.object(sharing, "_load", return_value=sharing.Record()))  # not a shared world
+        s3.objects["friend/daily-1.json"] = (datetime.now(timezone.utc), json.dumps({"world/level.dat": [sha("a"), 1]}).encode())
+        ask = lambda backup, world="friend": self.http.put(
+            f"/worlds/{world}/restore", json={"backup": backup}, headers=self.user).status_code
+        mod = lambda path: self.mods.post(path, headers={"Authorization": f"Bearer {mod_link.mod_token(self.worlds['friend'])}"})
+        self.assertEqual((ask("daily-1.json", "creative"), ask("daily-9.json")), (400, 409))  # hosted here; no such backup
+        self.assertEqual(mod("/mod/restore/begin").json(), {"restore": False})
+        self.assertEqual(mod("/mod/world/files").status_code, 409)  # nothing it may download
+
+        self.report("friend", mod_version="0.5.0", modules=["backups"])  # its owner hasn't opted in
+        self.assertEqual(ask("daily-1.json"), 409)
+        self.assertEqual(mod("/mod/restore/begin").json(), {"restore": False})
+        self.report("friend", mod_version="0.5.0", modules=["backups", "restore"])
+        self.assertEqual(ask("daily-1.json"), 200)
+        self.assertEqual(self.world("friend")["restore"], "daily-1.json")
+        backups._restores.clear()  # as after this API restarts: the request is in S3
+        self.assertEqual(mod("/mod/restore/begin").json(), {"restore": True})
+        self.assertEqual(mod("/mod/world/files").json(), {"files": {"world/level.dat": [sha("a"), 1]}})
+        self.assertEqual(mod("/mod/restore/done").json(), {})
+        self.assertEqual(mod("/mod/restore/begin").json(), {"restore": False})  # only once
+        self.assertEqual((ask("daily-1.json"), ask(None)), (200, 200))
+        self.assertIsNone(self.world("friend")["restore"])
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

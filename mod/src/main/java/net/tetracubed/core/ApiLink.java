@@ -130,6 +130,7 @@ public class ApiLink {
         List<Event> batch = new ArrayList<>(events);
         JsonObject body = gson.toJsonTree(status).getAsJsonObject();
         body.add("events", gson.toJsonTree(batch));
+        body.add("modules", gson.toJsonTree(config.on()));
         try {
             JsonObject reply = post("/mod/report", body);
 
@@ -164,6 +165,11 @@ public class ApiLink {
             Thread.sleep(Duration.ofSeconds(2));
             return send(path, body);
         }
+    }
+
+    /** As post, but give up at the first failure. For questions that can wait until next time. */
+    JsonObject postOnce(String path, Object body) throws IOException, InterruptedException {
+        return send(path, body);
     }
 
     private JsonObject send(String path, Object body) throws IOException, InterruptedException {

@@ -4,7 +4,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from dotenv import load_dotenv
 
@@ -30,6 +30,7 @@ import operations
 import players
 import provision
 import sharing
+import usage
 import watcher
 import worlds
 from worlds import DEFAULT_WORLD, World, load_worlds
@@ -188,6 +189,8 @@ def describe(world: World) -> dict:
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
+        "restore": backups.pending_restore(world, look_up=False),
+        "usage": None if world.external else usage.this_month(world),
         # What can be changed while running, for the bot's menu.
         "settings": {
             setting: getattr(world, setting) or 0
@@ -278,6 +281,52 @@ def request_backup(name: str):
 
 class BackupSchedule(BaseModel):
     hours: int = Field(ge=1, le=168)
+
+
+class Restore(BaseModel):
+    backup: str | None = Field(max_length=64)  # None cancels
+
+
+@app.put("/worlds/{name}/restore", dependencies=[LoggedIn])
+def request_restore(name: str, restore: Restore):
+    """Restore a backup the next time that server starts. Its current world is kept beside it."""
+    world = find_world(name)
+    if not world.external:
+        raise HTTPException(status_code=400, detail=f"{name} is hosted here, so it has no backups to restore")
+    if restore.backup and mod_link.allows(name, "restore") is False:
+        raise HTTPException(status_code=409, detail=(
+            f"{name}'s owner hasn't turned this on. It's \"restore\" in the mod's settings"))
+    backups.request_restore(world, restore.backup)
+    if restore.backup:
+        logger.info(f"{name} will be restored to {restore.backup} the next time its server starts")
+        return {"message": f"{name} will be restored to {restore.backup} the next time its server starts"}
+    logger.info(f"{name}: the restore was cancelled")
+    return {"message": "The restore is cancelled"}
+
+
+class WhitelistChange(BaseModel):
+    action: Literal["add", "remove", "list", "on", "off"]
+    player: str = Field(default="", pattern=r"^[A-Za-z0-9_]{0,16}$")
+
+
+@app.post("/worlds/{name}/whitelist", dependencies=[LoggedIn])
+def change_whitelist(name: str, change: WhitelistChange):
+    """Done by the mod on the running server, so the server has to be online."""
+    world = find_world(name)
+    command = f"whitelist {change.action}"
+    if change.action in ("add", "remove"):
+        if not change.player:
+            raise HTTPException(status_code=400, detail="Which player?")
+        command += f" {change.player}"
+    try:
+        answer = mod_link.ask(world.name, command)
+    except mod_link.NotConnected as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except TimeoutError as e:
+        raise HTTPException(status_code=504, detail=str(e))
+    if change.action != "list":
+        logger.info(f"{name}: {command}: {answer}")
+    return {"message": answer}
 
 
 class Setting(BaseModel):
@@ -383,13 +432,35 @@ def backup_finish(body: BackupFinish, world: ModWorld):
 
 @mod_app.post("/mod/world/files")
 def world_files(world: ModWorld):
-    """The newest copy of a shared world, for the server that's about to open it."""
-    return {"files": sharing.newest_files(world)}
+    """The world a server has just been told to download: a shared one, or a backup being restored."""
+    return {"files": backups.files_in(world, backups.granted(world))}
 
 
 @mod_app.post("/mod/world/links")
 def world_links(body: Hashes, world: ModWorld):
-    return {"links": sharing.newest_links(world, body.hashes)}
+    return {"links": backups.download_links(world, backups.granted(world), body.hashes)}
+
+
+@mod_app.post("/mod/restore/begin")
+def restore_begin(world: ModWorld):
+    """Asked by the mod each time its server starts, before the world opens."""
+    backup = backups.pending_restore(world) if world.external else None
+    if not backup:
+        return {"restore": False}
+    if sharing.held_elsewhere(world, WORLDS):
+        logger.info(f"{world.name} will be restored once its world is handed back, at the start after this one")
+        return {"restore": False}
+    backups.grant(world, backup)
+    return {"restore": True}
+
+
+@mod_app.post("/mod/restore/done")
+def restore_done(world: ModWorld):
+    backup = backups.pending_restore(world)
+    backups.request_restore(world, None)
+    version = sharing.restored(world)
+    logger.info(f"⏪ {world.name} was restored to {backup}. The world it replaced is kept in its server folder")
+    return {} if version is None else {"version": version}
 
 
 @app.post("/worlds/{name}/release", dependencies=[LoggedIn])
