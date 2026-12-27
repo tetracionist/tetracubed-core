@@ -850,7 +850,7 @@ class ApiTest(unittest.TestCase):
         self.http.put("/worlds/sams/backup-hours", json={"hours": 6}, headers=self.user)
 
         delete = lambda name: self.http.delete(f"/worlds/{name}", headers=self.user).status_code
-        self.assertEqual((delete("friend"), delete("nope")), (400, 404))  # only linked ones
+        self.assertEqual(delete("nope"), 404)
         self.assertEqual(delete("sams"), 200)
         self.assertEqual(self.report("sams", token=token).status_code, 401)
         self.assertNotIn("sams", worlds_from({"other": {}}))
@@ -1000,6 +1000,39 @@ class ApiTest(unittest.TestCase):
         for number in range(main.worlds.MAX_HOSTED):
             self.assertEqual(add(name=f"w{number}", size="small").status_code, 201)
         self.assertEqual(add(name="one-too-many", size="small").status_code, 400)
+
+    def test_worlds_from_the_file_can_be_removed_and_put_back(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE", "REMOVED_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / f"{file}.json"))
+        listed = {"tetracubed": {"s3_prefix": "/"}, "creative": {"cpu": 2048, "memory": 8192},
+                  "friend": {"external": True}, "friend-ecs": {"shares": "friend"}}
+        path = folder / "worlds.json"
+        path.write_text(json.dumps(listed))
+        self.enterContext(mock.patch.object(main.worlds, "WORLDS_FILE", path))
+        self.worlds.clear()
+        self.worlds.update(load_worlds(path))
+        delete = lambda name: self.http.delete(f"/worlds/{name}", headers=self.user)
+        self.assertEqual(self.world("creative")["removable"], True)
+        self.assertEqual(self.world("tetracubed")["removable"], False)
+        self.assertEqual(delete("tetracubed").status_code, 400)             # the main world stays
+        self.assertIn("friend-ecs runs this world", delete("friend").json()["detail"])
+        watcher._watches.clear()
+        self.pulumi.return_value = watcher.Status("running", "1.2.3.4")
+        self.assertEqual(delete("creative").status_code, 409)                # still on AWS
+        watcher._watches.clear()
+        self.pulumi.return_value = watcher.Status("stopped")
+        self.assertEqual([delete(name).status_code for name in ("creative", "friend-ecs", "friend")], [200, 200, 200])
+        self.assertEqual(set(load_worlds(path)), {"tetracubed"})             # and after a restart
+        self.assertEqual(self.http.get("/worlds/creative", headers=self.user).status_code, 404)
+
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        self.enterContext(mock.patch.object(mod_server, "mod_code", return_value="code"))
+        back = self.http.post("/worlds", json={"name": "creative", "hosted": True, "size": "small"}, headers=self.user)
+        self.assertEqual(back.status_code, 201)
+        self.assertEqual((self.worlds["creative"].cpu, self.worlds["creative"].linked), (2048, False))  # as the file has it
+        self.assertEqual(self.http.post("/worlds", json={"name": "friend"}, headers=self.user).status_code, 201)
+        self.assertEqual(set(load_worlds(path)), {"tetracubed", "creative", "friend"})
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

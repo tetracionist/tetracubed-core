@@ -25,6 +25,8 @@ CHANGEABLE = {
 # Worlds added while running, such as from Discord: ones we host, and servers hosted elsewhere.
 LINKED_FILE = Path.home() / ".config/tetracubed/linked.json"
 MAX_LINKED = 20
+# Worlds from worlds.json that were removed while running. They come back if added again.
+REMOVED_FILE = Path.home() / ".config/tetracubed/removed.json"
 MAX_HOSTED = 5  # of those, how many may be on AWS: each one costs money while it's on
 # Fargate only allows certain pairings of CPU and memory.
 SIZES = {
@@ -67,9 +69,15 @@ class World(BaseModel):
         return f"world-{self.name}"
 
 
-def load_worlds(path: Path = WORLDS_FILE) -> dict[str, World]:
+def load_worlds(path: Path | None = None, removed: bool = False) -> dict[str, World]:
+    """Every world. Ones from worlds.json that were removed while running are left
+    out, unless `removed` asks for them."""
+    path = path or WORLDS_FILE
     worlds, prefixes, hostnames = {}, {}, {}
+    hidden = set() if removed else set(_read(REMOVED_FILE))
     for name, settings in json.loads(path.read_text()).items():
+        if name in hidden:
+            continue
         if not re.fullmatch(NAME, name):
             raise ValueError(f"Invalid world name: {name!r}")
         world = World(name=name, **settings)
@@ -126,6 +134,13 @@ def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | N
         raise ValueError("A name is up to 20 lowercase letters, numbers and dashes, starting with a letter")
     if name in worlds:
         raise ValueError(f"There's already a world called {name}")
+    removed = _read(REMOVED_FILE)
+    if name in removed:
+        # One from worlds.json that was removed: put it back exactly as it was.
+        del removed[name]
+        _write(REMOVED_FILE, removed)
+        worlds[name] = load_worlds(removed=True)[name]
+        return worlds[name]
     added = _read(LINKED_FILE)
     if len(added) >= MAX_LINKED:
         raise ValueError(f"{MAX_LINKED} worlds have been added already. Remove one first")
@@ -148,12 +163,20 @@ def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | N
 
 
 def remove(worlds: dict[str, World], name: str) -> None:
-    """Forget a world that was added while running. Its mod's token stops working at
-    once. What it saved to S3 is kept, so adding the same name again brings it back."""
-    if name not in worlds or not worlds[name].linked:
-        raise ValueError(f"{name} is set up in worlds.json, so it can't be removed from here")
-    if any(world.shares == name for world in worlds.values()):
-        raise ValueError(f"{name} is shared with a world on ECS")
+    """Take a world off the list. Its mod's token stops working at once. What it saved
+    to S3 is kept, so adding the same name again brings it back."""
+    if name not in worlds:
+        raise ValueError(f"There's no world called {name}")
+    if name == DEFAULT_WORLD:
+        raise ValueError(f"{name} is the main world, which everything defaults to, so it can't be removed")
+    sharing = [world.name for world in worlds.values() if world.shares == name]
+    if sharing:
+        raise ValueError(f"{sharing[0]} runs this world on AWS. Remove that one first")
+    if not worlds[name].linked:
+        # It's in worlds.json, which can't be edited from here, so remember to leave it out.
+        removed = _read(REMOVED_FILE)
+        removed[name] = {}
+        _write(REMOVED_FILE, removed)
     for file in (LINKED_FILE, CHANGES_FILE):
         contents = _read(file)
         if contents.pop(name, None) is not None:
