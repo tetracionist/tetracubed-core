@@ -60,8 +60,25 @@ public record Config(String code, Map<String, Boolean> modules) {
         return code.split("/")[2];
     }
 
+    private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
+
+    /** The same settings with a different code. */
+    Config withCode(String code) {
+        return new Config(code.strip(), modules);
+    }
+
+    void save() {
+        try {
+            Files.createDirectories(FILE.getParent());
+            Files.writeString(FILE, GSON.toJson(this));
+        } catch (IOException e) {
+            // It still works until the next restart, which is when it would be read.
+            TetracubedCore.LOG.error("Couldn't save the code to {}: {}", FILE, e.getMessage());
+        }
+    }
+
     public static Config load() {
-        Path path = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
+        Path path = FILE;
         Config file = new Config("", new TreeMap<>(Map.of(
                 "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", false, "restore", false)));
         try {

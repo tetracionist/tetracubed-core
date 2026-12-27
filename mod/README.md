@@ -31,7 +31,7 @@ Minecraft events ─> modules ─> ApiLink ──(every 5s: status + events)─�
 
 **On ECS:** nothing to do. Once `PUBLIC_ADDRESS` is set on the API, each world gets the mod and its code when it starts.
 
-**Anywhere else:** link the server and get its code, either with `/link-server` in Discord or by adding it to the API's `worlds.json` with `"external": true` and calling `GET /worlds/<name>/mod-code`. Then put the mod and Fabric API in the server's `mods` folder, start it once, paste the code into `config/tetracubed/config.json` as `"code"`, and restart. Or use Docker Compose:
+**Anywhere else:** link the server and get its code, either with `/link-server` in Discord or by adding it to the API's `worlds.json` with `"external": true` and calling `GET /worlds/<name>/mod-code`. Put the mod and Fabric API in the server's `mods` folder and start it. Then type `tetracubed link <code>` in the server console, or have an operator type `/tetracubed link <code>` in game. It replies whether it connected, and there's no restart. `tetracubed status` checks it again later, and the same command swaps in a new code. You can also put the code in `config/tetracubed/config.json` as `"code"` before starting, or use Docker Compose:
 
 ```yaml
 services:
@@ -83,7 +83,7 @@ Turned on per world with `backup_hours` in the API's `worlds.json`. The mod save
 
 ## Settings
 
-Turn modules off in `config/tetracubed/config.json`. Keep the code private: it contains this world's token.
+Turn modules off in `config/tetracubed/config.json`. Changes to modules take effect at the next start, and `sharing` only starts on a server that was already linked when it started. Keep the code private: it contains this world's token.
 
 ## Build
 

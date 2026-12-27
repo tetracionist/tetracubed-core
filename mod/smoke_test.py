@@ -136,7 +136,7 @@ def main():
             server = subprocess.Popen(
                 [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
-                env={**os.environ, "TETRACUBED_CODE": code, "TETRACUBED_ENABLE": "commands"})
+                env={**os.environ, "TETRACUBED_ENABLE": "commands"})
 
         def wait_for(name, seconds):
             deadline = time.monotonic() + seconds
@@ -146,8 +146,28 @@ def main():
                 time.sleep(0.2)
             print(f"  ok: {name}")
 
+        def console(text):
+            return text in (folder / "log.txt").read_text()
+
+        def type_in(command):
+            server.stdin.write(command + "\n")
+            server.stdin.flush()
+
         try:
-            wait_for("ready", 180)
+            # It starts with no code, and is linked from the console without a restart.
+            for _ in range(900):
+                if console("Done (") or server.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert console("Not linked yet") and not seen, "it should do nothing until it's linked"
+            type_in("tetracubed link not-a-code")
+            type_in(f"tetracubed link {code}")
+            wait_for("ready", 60)  # what happened before it was linked is sent once it is
+            type_in("tetracubed status")
+            time.sleep(2)
+            assert console("That isn't a whole code") and console("Code saved. Connected to the Tetracubed API."), "link command"
+            assert json.loads((folder / "config/tetracubed/config.json").read_text())["code"] == code
+            print("  ok: linked from the console, without a restart")
             wait_for("status", 20)
             time.sleep(4)  # let it pause
             (folder / "world/empty.txt").touch()  # worlds can hold empty files
@@ -158,8 +178,7 @@ def main():
             assert listed["world/empty.txt"][1] == 0
             assert all(uploaded.get(sha) == size for sha, size in listed.values()), "not every file arrived"
             first = len(uploaded)
-            server.stdin.write("time set 1000\n")  # changes level.dat and little else
-            server.stdin.flush()
+            type_in("time set 1000")  # changes level.dat and little else
             time.sleep(1)
             commands.append({"type": "backup", "upload_mbps": 1000})
             wait_for("second backup", 60)
@@ -181,8 +200,7 @@ def main():
             assert {"backups", "commands"} <= on and not {"restore", "sharing"} & on, on
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
-            server.stdin.write("stop\n")
-            server.stdin.flush()
+            type_in("stop")
             assert server.wait(60) == 0, "the server didn't stop cleanly"
             assert "stopped" in seen, "it never said it was shutting down"
         except Exception:

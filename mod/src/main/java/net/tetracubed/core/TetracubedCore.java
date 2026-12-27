@@ -3,6 +3,7 @@ package net.tetracubed.core;
 import java.util.Map;
 import java.util.function.Consumer;
 import net.fabricmc.api.DedicatedServerModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,16 +25,18 @@ public class TetracubedCore implements DedicatedServerModInitializer {
     @Override
     public void onInitializeServer() {
         Config config = Config.load();
-        if (!config.isConnected()) {
-            LOG.warn("No code set, or it's incomplete, so the mod is doing nothing. See config/tetracubed/config.json");
-            return;
+        ApiLink link = new ApiLink(config);
+        CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> LinkCommand.register(dispatcher, link));
+        boolean linked = config.isConnected();
+        if (!linked) {
+            LOG.warn("Not linked yet. Type \"tetracubed link <code>\" here, or put the code in config/tetracubed/config.json");
         }
 
-        ApiLink link = new ApiLink(config);
         // Before the modules: sharing decides which copy to open, and a restore changes the copy.
-        if (config.isOn("restore")) Restore.atStartup(link);
+        if (linked && config.isOn("restore")) Restore.atStartup(link);
         MODULES.forEach((name, register) -> {
-            if (config.isOn(name)) register.accept(link);
+            // Sharing acts before the world opens, so it only starts on a server that's linked by then.
+            if (config.isOn(name) && (linked || !name.equals("sharing"))) register.accept(link);
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(link::start);
