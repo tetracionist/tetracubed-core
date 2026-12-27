@@ -39,6 +39,11 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         reply = {}
+        if self.path == "/mod/report" and seen.get("offline"):
+            self.send_response(503)  # as if the API had gone away
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/mod/report":
             if "memory_max_mb" in body:
                 seen["status"] = body
@@ -248,6 +253,22 @@ def main():
             # Backups and updates are on unless turned off. Restore and sharing must be asked for; this test asked for commands.
             on = set(seen["status"]["modules"])
             assert {"backups", "updates", "commands"} <= on and not {"restore", "sharing"} & on, on
+            # The API goes away for over a minute: the console says so once, then once more when it's back
+            seen["offline"] = True
+            for _ in range(90):
+                if console("Disconnected from the Tetracubed API"):
+                    break
+                time.sleep(1)
+            assert console("Disconnected from the Tetracubed API"), "it never said the API had gone"
+            seen["offline"] = False
+            for _ in range(30):
+                if console("Reconnected to the Tetracubed API"):
+                    break
+                time.sleep(1)
+            text = (folder / "logs/latest.log").read_text()
+            assert text.count("Disconnected from the Tetracubed API") == 1 and text.count("Reconnected to the Tetracubed API") == 1, "said once each"
+            assert server.poll() is None, "the server should carry on"
+            print("  ok: said once that the API had gone, and once that it was back")
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
             type_in("stop")
