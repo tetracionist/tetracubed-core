@@ -29,7 +29,7 @@ Minecraft events ─> modules ─> ApiLink ──(every 5s: status + events)─�
 
 **On ECS:** nothing to do. Once `PUBLIC_ADDRESS` is set on the API, each world gets the mod and its code when it starts.
 
-**Anywhere else:** add the server to the API's `worlds.json` with `"external": true`, and get its code from `GET /worlds/<name>/mod-code`. Then put the mod and Fabric API in the server's `mods` folder, start it once, paste the code into `config/tetracubed/config.json` as `"code"`, and restart. Or use Docker Compose:
+**Anywhere else:** link the server and get its code, either with `/link-server` in Discord or by adding it to the API's `worlds.json` with `"external": true` and calling `GET /worlds/<name>/mod-code`. Then put the mod and Fabric API in the server's `mods` folder, start it once, paste the code into `config/tetracubed/config.json` as `"code"`, and restart. Or use Docker Compose:
 
 ```yaml
 services:
