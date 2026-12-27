@@ -130,3 +130,22 @@ jobs:
             journalctl --user -u tetracubed-api --since '2 minutes ago' --no-pager
             systemctl --user is-active tetracubed-api
           "
+
+      - name: Check that mods can reach the API from outside
+        env:
+          PUBLIC_ADDRESS: ${{ secrets.PUBLIC_ADDRESS }}
+        run: |
+          if [ -z "$PUBLIC_ADDRESS" ]; then
+            echo "PUBLIC_ADDRESS isn't set, so mods can't connect yet"
+            exit 0
+          fi
+          # These logs are public. GitHub hides the secret itself; hide the address in
+          # any other form too, and print nothing the tools say.
+          host=${PUBLIC_ADDRESS%:*}
+          echo "::add-mask::$host"
+          for ip in $(getent ahosts "$host" | awk '{print $1}' | sort -u); do echo "::add-mask::$ip"; done
+          if timeout 20 openssl s_client -connect "$PUBLIC_ADDRESS" </dev/null >/dev/null 2>&1; then
+            echo "::notice::Mods can reach the API from outside"
+          else
+            echo "::warning::Mods can't reach the API from outside. A firewall is blocking the port in PUBLIC_ADDRESS: Oracle's security list, or iptables on the server"
+          fi
