@@ -18,7 +18,8 @@ public class TetracubedCore implements DedicatedServerModInitializer {
             "sessions", Sessions::register,
             "safe_stop", SafeStop::register,
             "backups", Backups::register,
-            "sharing", Sharing::register);
+            "sharing", Sharing::register,
+            "commands", Remote::register);
 
     @Override
     public void onInitializeServer() {
@@ -29,11 +30,15 @@ public class TetracubedCore implements DedicatedServerModInitializer {
         }
 
         ApiLink link = new ApiLink(config);
+        // Before the modules: sharing decides which copy to open, and a restore changes the copy.
+        if (config.isOn("backups")) Restore.atStartup(link);
         MODULES.forEach((name, register) -> {
             if (config.isOn(name)) register.accept(link);
         });
 
         ServerLifecycleEvents.SERVER_STARTED.register(link::start);
+        // Sent with the final report, so the API can tell a shutdown from a crash.
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> link.event("stopped", ""));
         // STOPPED rather than STOPPING, so every module has queued its last events.
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> link.close());
     }

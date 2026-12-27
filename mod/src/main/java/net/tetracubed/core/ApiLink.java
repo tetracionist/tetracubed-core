@@ -166,6 +166,11 @@ public class ApiLink {
         }
     }
 
+    /** As post, but give up at the first failure. For questions that can wait until next time. */
+    JsonObject postOnce(String path, Object body) throws IOException, InterruptedException {
+        return send(path, body);
+    }
+
     private JsonObject send(String path, Object body) throws IOException, InterruptedException {
         HttpResponse<String> response = http.send(
                 HttpRequest.newBuilder(URI.create(config.url() + path))

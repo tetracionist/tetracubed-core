@@ -99,6 +99,7 @@ def open_world(world: World, worlds: dict[str, World], copy: Opening) -> dict:
         reply = {"open": True, "version": record.version, "whitelist": record.whitelist}
         if record.file and copy.version != record.version:
             reply["download"] = True  # the mod then asks for the files and links
+            backups.grant(world, record.file)
             if copy.held:
                 _log(name, f"was played in two places. Using version {record.version}; {world.name}'s "
                            "own copy is kept in its server folder")
@@ -188,19 +189,27 @@ def uploaded(world: World, file: str, minecraft: str, content: list[str], whitel
     return record.version
 
 
-def _newest(world: World) -> str:
-    record = _load(home_name(world))
-    if record.holder != world.name or not record.file:
-        raise NotYours(f"{world.name} doesn't have this world")
-    return record.file
+def held_elsewhere(world: World, worlds: dict[str, World]) -> bool:
+    """Another server has this world open. Asks it to hand the world back."""
+    with _lock:
+        record = _load(home_name(world))
+        if record.holder in (None, world.name):
+            return False
+        _hand_back(worlds[record.holder])
+        return True
 
 
-def newest_files(world: World) -> dict:
-    return backups.files_in(world, _newest(world))
-
-
-def newest_links(world: World, hashes: list[str]) -> dict:
-    return backups.download_links(world, _newest(world), hashes)
+def restored(world: World) -> int | None:
+    """Home has replaced its world with a backup. If the world is shared, home now
+    holds the only up-to-date copy, as if it had just been played there."""
+    name = home_name(world)
+    with _lock:
+        record = _load(name)
+        if not record.version:
+            return None
+        record.holder = world.name
+        _save(name, record)
+        return record.version
 
 
 def release(world: World) -> None:

@@ -53,13 +53,12 @@ final class Sharing {
     private static final Gson GSON = new Gson();
     private static final Path ROOT = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
     private static final Path SETTINGS = ROOT.resolve("server.properties");
-    private static Path world;
+    private static Path world = ROOT.resolve(settings().getProperty("level-name", "world")).normalize();
     private static volatile boolean ours; // the API knows we have it
     private static int untilClaim = RETRY_SECONDS;
 
     /** Called while the server is starting, before it reads its settings or opens the world. */
     static void register(ApiLink link) {
-        world = ROOT.resolve(settings().getProperty("level-name", "world")).normalize();
         try {
             waitUntilOurs(link);
         } catch (InterruptedException e) {
@@ -87,7 +86,11 @@ final class Sharing {
                 offlineSince = System.nanoTime();
                 problem = "";
                 if (reply.get("open").getAsBoolean()) {
-                    if (reply.has("download")) install(link, reply, marker);
+                    if (reply.has("download")) {
+                        // An uploaded copy is safe in S3. Anything else may be the only one.
+                        boolean keep = marker.version == null || marker.held;
+                        install(link, keep, Config.SHARED_ON_ECS ? reply.get("whitelist").getAsBoolean() : null);
+                    }
                     mark(reply.get("version").getAsInt(), true);
                     ours = true;
                     return;
@@ -133,7 +136,7 @@ final class Sharing {
      * Build the newest world next to the current one, then swap them. Files that
      * haven't changed are copied from the current world; only the rest are downloaded.
      */
-    private static void install(ApiLink link, JsonObject reply, Marker marker) throws IOException, InterruptedException {
+    static void install(ApiLink link, boolean keepOld, Boolean whitelist) throws IOException, InterruptedException {
         JsonObject wanted = link.post("/mod/world/files", Map.of()).getAsJsonObject("files");
         Path fresh = ROOT.resolve("tetracubed-world.tmp");
         Backups.deleteTree(fresh);
@@ -176,12 +179,12 @@ final class Sharing {
                         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss")));
                 Files.move(world, old);
                 Files.move(fresh.resolve("world"), world);
-                // An uploaded copy is safe in S3. Anything else may be the only one.
-                if (marker.version != null && !marker.held) Backups.deleteTree(old);
+                if (!keepOld) Backups.deleteTree(old);
             } else {
                 Files.move(fresh.resolve("world"), world);
             }
-            if (Config.SHARED_ON_ECS) copyPlayerLists(fresh, reply.get("whitelist").getAsBoolean());
+            // On ECS, so the same people can join as at home. Elsewhere the lists are left as they are.
+            if (whitelist != null) copyPlayerLists(fresh, whitelist);
         } finally {
             Backups.deleteTree(fresh);
         }
@@ -203,7 +206,7 @@ final class Sharing {
 
     /** Upload the world and let the other side have it. Returns once that's done, or has failed. */
     static void upload(MinecraftServer server, ApiLink link) {
-        if (world == null || !marker().held) return; // not sharing, or already uploaded
+        if (!marker().held) return; // already uploaded
         if (!ours) claim(link);
         // Offline, or played in two places. It stays marked as held, so it's never overwritten.
         if (!ours) return;
@@ -254,7 +257,7 @@ final class Sharing {
         return new Marker(null, false);
     }
 
-    private static void mark(Integer version, boolean held) throws IOException {
+    static void mark(Integer version, boolean held) throws IOException {
         Files.createDirectories(world);
         Path next = world.resolve(MARKER + ".tmp");
         Files.writeString(next, GSON.toJson(new Marker(version, held)));

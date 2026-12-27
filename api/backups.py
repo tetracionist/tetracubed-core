@@ -60,6 +60,8 @@ class State:
 
 _states: dict[str, State] = {}
 _files: dict[str, dict] = {}  # backups already read from S3
+_grants: dict[str, str] = {}  # world -> the backup its mod may download right now
+_restores: dict[str, str | None] = {}  # world -> backup waiting to be restored; missing = not looked up yet
 _aws_lock = threading.Lock()
 _aws: tuple[float, object, str] | None = None
 
@@ -150,6 +152,45 @@ def download_links(world: World, name: str, hashes: list[str]) -> dict[str, str]
             "get_object", Params={"Bucket": bucket, "Key": f"{folder(world)}/files/{sha}"}, ExpiresIn=LINK_SECONDS)
         for sha in hashes
     }
+
+
+def grant(world: World, name: str) -> None:
+    """Let this world's mod download that backup's files."""
+    _grants[world.name] = name
+
+
+def granted(world: World) -> str:
+    if world.name not in _grants:
+        raise BackupError("Nothing to download")
+    return _grants[world.name]
+
+
+# --- Restoring -----------------------------------------------------------------
+# A person picks a backup; the mod installs it the next time its server starts,
+# because a world can't be swapped while it's open.
+
+def pending_restore(world: World, look_up: bool = True) -> str | None:
+    if world.name not in _restores:
+        if not look_up:
+            return None
+        s3, bucket = _s3()
+        try:
+            found = json.loads(s3.get_object(Bucket=bucket, Key=f"{folder(world)}/restore.json")["Body"].read())
+            _restores[world.name] = found["backup"]
+        except s3.exceptions.NoSuchKey:
+            _restores[world.name] = None
+    return _restores[world.name]
+
+
+def request_restore(world: World, name: str | None) -> None:
+    """Ask for a backup to be restored at the next start. None cancels."""
+    s3, bucket = _s3()
+    if name is None:
+        s3.delete_object(Bucket=bucket, Key=f"{folder(world)}/restore.json")
+    else:
+        files_in(world, name)  # refuses a backup that doesn't exist
+        s3.put_object(Bucket=bucket, Key=f"{folder(world)}/restore.json", Body=json.dumps({"backup": name}).encode())
+    _restores[world.name] = name
 
 
 # --- Scheduling -------------------------------------------------------------

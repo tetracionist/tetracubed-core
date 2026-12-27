@@ -45,7 +45,7 @@ public record Config(String code, Map<String, Boolean> modules) {
     public static Config load() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
         Config file = new Config("", new TreeMap<>(Map.of(
-                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false)));
+                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", true)));
         try {
             if (Files.exists(path)) {
                 Config read = GSON.fromJson(Files.readString(path), Config.class);

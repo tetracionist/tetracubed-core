@@ -14,6 +14,7 @@ import mod_link
 import operations
 import players
 import provision
+import usage
 from worlds import DEFAULT_WORLD, World
 
 CHECK_SECONDS = 60
@@ -39,6 +40,7 @@ class Watch:
     operation: operations.Operation | None = None  # the last one we've seen
     status: Status | None = None
     refresh_at: float = 0
+    counted_at: float | None = None  # when its running time was last added up
     empty_since: float | None = None
     unreachable_since: float | None = None
     repaired: bool = False
@@ -79,7 +81,12 @@ def announce(world: World) -> None:
     else:
         _missed[world.name] = _missed.get(world.name, MISSES) + 1
         if _missed[world.name] == MISSES:
-            logger.info(f"🔴 {world.name} is offline")
+            last = operations.latest(world.name)
+            closing = last and last.action in ("pause", "stop")
+            if mod_link.went_quiet(world.name) and not closing:
+                logger.warning(f"💥 {world.name} went offline without shutting down. It may have crashed, or lost its connection")
+            else:
+                logger.info(f"🔴 {world.name} is offline")
 
 
 def ask_pulumi(world: World) -> Status:
@@ -124,8 +131,15 @@ def refresh(world: World, now: float) -> Watch:
 def check(world: World, now: float) -> None:
     watch = refresh(world, now)
     if watch.operation and not watch.operation.done.is_set():
+        watch.counted_at = None
         return
     status = watch.status
+    if status.state == "running":
+        # For the monthly total. A long gap means this wasn't watching, so don't guess.
+        usage.add(world, min(now - (watch.counted_at or now), 2 * CHECK_SECONDS))
+        watch.counted_at = now
+    else:
+        watch.counted_at = None
     if status.legacy or now < watch.wait_until:
         return
 
