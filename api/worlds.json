@@ -1,7 +1,5 @@
 {
-  "tetracubed": {
-    "s3_prefix": "/"
-  },
+  "tetracubed": {},
   "sandbox": {
     "cpu": 2048,
     "memory": 4096,
