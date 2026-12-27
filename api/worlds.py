@@ -12,6 +12,10 @@ from pydantic import BaseModel, ConfigDict
 
 DEFAULT_WORLD = os.getenv("DEFAULT_WORLD", "tetracubed")
 WORLDS_FILE = Path(__file__).parent / "worlds.json"
+# Settings changed while running, such as from Discord. They win over worlds.json,
+# and live outside the app folder, which every deploy overwrites.
+CHANGES_FILE = Path.home() / ".config/tetracubed/changes.json"
+CHANGEABLE = {"backup_hours"}
 
 
 class World(BaseModel):
@@ -61,7 +65,29 @@ def load_worlds(path: Path = WORLDS_FILE) -> dict[str, World]:
                 raise ValueError(f"{name} and {seen[value]} both use {value}")
             seen[value] = name
         worlds[name] = world
+    for name, changed in _changes().items():
+        for setting, value in changed.items():
+            if name in worlds and setting in CHANGEABLE:
+                setattr(worlds[name], setting, value)
     for world in worlds.values():
         if world.shares and not (world.shares in worlds and worlds[world.shares].external):
             raise ValueError(f"{world.name} can only share an external world")
     return worlds
+
+
+def _changes() -> dict[str, dict]:
+    try:
+        return json.loads(CHANGES_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def change(world: World, setting: str, value) -> None:
+    """Change a setting now, and keep it across restarts and deploys."""
+    if setting not in CHANGEABLE:
+        raise ValueError(f"{setting} can't be changed while running")
+    changes = _changes()
+    changes.setdefault(world.name, {})[setting] = value
+    CHANGES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CHANGES_FILE.write_text(json.dumps(changes, indent=2))
+    setattr(world, setting, value)

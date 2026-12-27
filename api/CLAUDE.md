@@ -34,7 +34,7 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 | `mod_server.py` | The public, encrypted port that mods connect to |
 | `sharing.py` | Hosting someone else's world here: who has it, and which copy is newest |
 | `logs.py` | Recent log lines, for the bot to copy to a private Discord channel |
-| `backups.py` | S3 backups for servers hosted elsewhere, uploaded by the mod |
+| `backups.py` | S3 backups for servers hosted elsewhere, synced by the mod |
 | `infrastructure/` | Pulumi components and dynamic providers |
 
 **Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Only one runs at a time, because the server is small; the rest wait their turn. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
@@ -74,7 +74,7 @@ Rules that protect world data:
 
 ### Worlds
 
-Settings resolve as `worlds.json`, then environment variable, then ESC (`config/config.py`). The default world keeps `s3_prefix: "/"`, its original place at the top of the bucket; others default to `/worlds/<name>/`. Only paths in `SAVED_PATHS` (`infrastructure/data/datasync.py`) survive a stop. `external: true` is a server hosted elsewhere, which can't be started here. `address_env` names the variable holding its address. Never return or log that address, including through connection errors: it may be someone's home, and the deploy logs are public.
+Settings resolve as `worlds.json`, then environment variable, then ESC (`config/config.py`). The few in `worlds.CHANGEABLE` can also be changed while running (`PUT /worlds/<name>/backup-hours`, used by the bot); those are kept in `~/.config/tetracubed/changes.json` and win over `worlds.json`. The default world keeps `s3_prefix: "/"`, its original place at the top of the bucket; others default to `/worlds/<name>/`. Only paths in `SAVED_PATHS` (`infrastructure/data/datasync.py`) survive a stop. `external: true` is a server hosted elsewhere, which can't be started here. `address_env` names the variable holding its address. Never return or log that address, including through connection errors: it may be someone's home, and the deploy logs are public.
 
 ### Installing the mod
 
@@ -100,12 +100,14 @@ The mod never writes problems to its server's console. It sends them as `problem
 
 ### Backups
 
-Set `backup_hours` on a world to turn them on. The API asks the mod for a backup when one is due and someone has played, then issues presigned links per 32 MB part, so other people's servers never hold AWS keys. Rules worth keeping:
+Set `backup_hours` on a world to turn them on. The API asks the mod for a backup when one is due and someone has played. Each file is stored once in S3 under the SHA-256 of its contents, and a backup is a JSON list of the files it holds, so only changed files are uploaded. The API issues a presigned link per file, so other people's servers never hold AWS keys. Rules worth keeping:
 - An upload is accepted only if the API asked for it, so a leaked mod token can't push out good backups.
-- Old backups are removed by count (7 daily, 4 weekly), never by age, and only after a new one is verified.
+- Stored files are never overwritten: a link is only issued for contents S3 doesn't have, and S3 checks the contents against the hash.
+- A backup is recorded only after every file it lists is in S3.
+- Old backups are removed by count (7 daily, 4 weekly, 5 shared), never by age, and only after a new one is recorded. Files that no remaining backup uses are then deleted, but not ones under a day old, which may belong to an upload in progress.
 - AWS keys come from opening the ESC environment, which must expose `AWS_ACCESS_KEY_ID` etc. as `environmentVariables`. Its role needs to manage the bucket (`tetracubed-backups-*`) and its objects.
 
-Restoring is manual: `GET /worlds/<name>/backups/<backup>` returns a download link; steps are in the mod's README.
+Restoring is manual: `uv run python backups.py <world> <backup> <folder>` downloads one; the rest of the steps are in the mod's README.
 
 `GET /worlds/<name>` is where the bot gets status and players, so it never contacts a game server itself. It answers from the watcher's memory, because Pulumi is slow.
 

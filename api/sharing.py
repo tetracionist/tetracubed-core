@@ -26,7 +26,7 @@ class NotYours(backups.BackupError):
 class Record(BaseModel):
     holder: str | None = None
     version: int = 0            # goes up by one with every finished upload
-    file: str | None = None     # that version's zip
+    file: str | None = None     # that version's backup
     # What a server needs in order to run it, as of the last time it was home.
     minecraft: str | None = None
     content: list[str] = []     # mods that add blocks, items or creatures
@@ -98,7 +98,7 @@ def open_world(world: World, worlds: dict[str, World], copy: Opening) -> dict:
 
         reply = {"open": True, "version": record.version, "whitelist": record.whitelist}
         if record.file and copy.version != record.version:
-            reply["download"] = backups.link(f"{name}/{record.file}")
+            reply["download"] = True  # the mod then asks for the files and links
             if copy.held:
                 _log(name, f"was played in two places. Using version {record.version}; {world.name}'s "
                            "own copy is kept in its server folder")
@@ -186,6 +186,21 @@ def uploaded(world: World, file: str, minecraft: str, content: list[str], whitel
         _save(name, record)
     _log(name, f"is saved and free to open (version {record.version})")
     return record.version
+
+
+def _newest(world: World) -> str:
+    record = _load(home_name(world))
+    if record.holder != world.name or not record.file:
+        raise NotYours(f"{world.name} doesn't have this world")
+    return record.file
+
+
+def newest_files(world: World) -> dict:
+    return backups.files_in(world, _newest(world))
+
+
+def newest_links(world: World, hashes: list[str]) -> dict:
+    return backups.download_links(world, _newest(world), hashes)
 
 
 def release(world: World) -> None:

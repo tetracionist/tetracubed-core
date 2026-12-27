@@ -1,15 +1,26 @@
-"""World backups to S3 for servers hosted elsewhere, uploaded by the mod.
+"""World backups to S3 for servers hosted elsewhere, synced by the mod.
 
-The API decides when a backup is due and hands out short-lived upload links, so
-the other server never holds AWS keys and can't list, replace or delete backups:
+Only files that have changed are uploaded. Each file is stored once, under the
+SHA-256 of its contents, and a backup is a small list of the files it holds:
 
-    API: "backup" command -> mod zips the world -> begin -> part, part... -> finish
+    <world>/files/<sha256>                      a file's contents, never overwritten
+    <world>/<daily|weekly|shared>-<time>.json   one backup: {path: [sha256, size]}
 
-Objects are <world>/<daily|weekly|shared>-<time>.zip in a bucket of their own.
-"shared" ones are uploaded when a shared world closes (see sharing.py).
+The API decides when a backup is due and hands out short-lived links, so the other
+server never holds AWS keys and can't list, replace or delete anything:
+
+    API: "backup" command -> mod lists its files -> begin (which are new?) ->
+    links, uploads... -> finish
+
+"shared" ones are made when a shared world closes (see sharing.py).
+
+To get one back by hand:  uv run python backups.py <world> <backup> <folder>
 """
+import base64
 import json
 import os
+import re
+import sys
 import subprocess
 import threading
 import time
@@ -24,8 +35,10 @@ import operations
 import provision
 from worlds import World
 
-PART_SIZE = 32 * 1024 * 1024
 LINK_SECONDS = 15 * 60
+MAX_FILES = 60_000
+UNUSED_AFTER = timedelta(days=1)  # leave files alone this long: an upload may be in progress
+PLAYER_LISTS = {"whitelist.json", "ops.json", "banned-players.json"}
 RETRY = timedelta(hours=1)
 KEEP = {"daily": 7, "weekly": 4, "shared": 5}
 
@@ -46,6 +59,7 @@ class State:
 
 
 _states: dict[str, State] = {}
+_files: dict[str, dict] = {}  # backups already read from S3
 _aws_lock = threading.Lock()
 _aws: tuple[float, object, str] | None = None
 
@@ -91,31 +105,51 @@ def _bucket() -> str:
     return find()
 
 
+def folder(world: World) -> str:
+    """A shared world's two servers keep their files together."""
+    return world.shares or world.name
+
+
+def _objects(prefix: str) -> dict[str, dict]:
+    s3, bucket = _s3()
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+    return {item["Key"]: item for page in pages for item in page.get("Contents", [])}
+
+
 def list_backups(world: World) -> list[dict]:
     """Newest first."""
-    s3, bucket = _s3()
-    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{world.shares or world.name}/")
-    found = [
-        {
-            "name": item["Key"].split("/")[-1],
-            "kind": item["Key"].split("/")[-1].partition("-")[0],
-            "time": item["LastModified"],
-            "size_mb": round(item["Size"] / 1e6, 1),
-        }
-        for page in pages for item in page.get("Contents", []) if item["Key"].endswith(".zip")
-    ]
+    found = []
+    for key, item in _objects(f"{folder(world)}/").items():
+        name = key.split("/", 1)[1]
+        if name.endswith(".json") and name.partition("-")[0] in KEEP:
+            found.append({"name": name, "kind": name.partition("-")[0], "time": item["LastModified"]})
     return sorted(found, key=lambda backup: backup["time"], reverse=True)
 
 
-def download_link(world: World, name: str) -> str:
-    if name not in [backup["name"] for backup in list_backups(world)]:
-        raise BackupError("No such backup")
-    return link(f"{world.name}/{name}")
+def files_in(world: World, name: str) -> dict[str, list]:
+    """The files a backup holds: {path: [sha256, size]}. Backups never change, so remember them."""
+    key = f"{folder(world)}/{name}"
+    if key not in _files:
+        if not re.fullmatch(r"(daily|weekly|shared)-[0-9T-]+\.json", name):
+            raise BackupError("No such backup")
+        s3, bucket = _s3()
+        try:
+            _files[key] = json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
+        except s3.exceptions.NoSuchKey:
+            raise BackupError("No such backup")
+    return _files[key]
 
 
-def link(key: str) -> str:
+def download_links(world: World, name: str, hashes: list[str]) -> dict[str, str]:
+    held = {entry[0] for entry in files_in(world, name).values()}
+    if not held.issuperset(hashes):
+        raise BackupError("That file isn't in this backup")
     s3, bucket = _s3()
-    return s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=LINK_SECONDS)
+    return {
+        sha: s3.generate_presigned_url(
+            "get_object", Params={"Bucket": bucket, "Key": f"{folder(world)}/files/{sha}"}, ExpiresIn=LINK_SECONDS)
+        for sha in hashes
+    }
 
 
 # --- Scheduling -------------------------------------------------------------
@@ -171,75 +205,102 @@ def _ask(world: World, s: State) -> None:
 
 # --- Uploading (called by the mod) ------------------------------------------
 
-def begin(world: World, size: int, shared: bool = False) -> dict:
+def _check(files: dict[str, list], world: World) -> None:
+    if not 0 < len(files) <= MAX_FILES:
+        raise BackupError(f"A backup holds between 1 and {MAX_FILES} files")
+    for path, (sha, size) in files.items():
+        parts = path.split("/")
+        safe = len(path) <= 300 and "\\" not in path and all(part and part not in (".", "..") for part in parts)
+        if not safe or not (parts[0] == "world" and len(parts) > 1 or path in PLAYER_LISTS):
+            raise BackupError(f"Not a world file: {path[:100]}")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha) or size < 0:
+            raise BackupError(f"Bad details for {path[:100]}")
+    size = sum(size for _, size in files.values())
+    if size > world.backup_max_gb * 1e9:
+        raise BackupError(f"Backup is {size / 1e9:.1f} GB; the limit is {world.backup_max_gb} GB")
+
+
+def begin(world: World, files: dict[str, list], shared: bool = False) -> dict:
+    """Agree what a backup will hold. Returns the files S3 doesn't have yet."""
     s = state(world)
-    folder = world.shares or world.name
     with s.lock:
         # Only when asked: a leaked token can't be used to push out good backups.
         if not s.asked and not shared:
             raise BackupError("No backup was requested")
-        if not 0 < size <= world.backup_max_gb * 1e9:
-            raise BackupError(f"Backup is {size / 1e9:.1f} GB; the limit is {world.backup_max_gb} GB")
-        s3, bucket = _s3()
-        # Clear anything that never finished: S3 charges for it but doesn't list it.
-        unfinished = s3.list_multipart_uploads(Bucket=bucket, Prefix=f"{folder}/")
-        for old in unfinished.get("Uploads", []):
-            s3.abort_multipart_upload(Bucket=bucket, Key=old["Key"], UploadId=old["UploadId"])
-
+        _check(files, world)
+        stored = _objects(f"{folder(world)}/files/")
+        missing = {
+            sha: size for sha, size in files.values() if f"{folder(world)}/files/{sha}" not in stored
+        }
         now = datetime.now(timezone.utc)
         weekly = [b["time"] for b in list_backups(world) if b["kind"] == "weekly"]
         kind = "shared" if shared else "weekly" if not weekly or now - weekly[0] >= timedelta(days=7) else "daily"
-        key = f"{folder}/{kind}-{now:%Y-%m-%dT%H-%M-%S}.zip"
-        upload_id = s3.create_multipart_upload(
-            Bucket=bucket, Key=key, ContentType="application/zip"
-        )["UploadId"]
-        s.upload = {"Key": key, "UploadId": upload_id, "size": size, "kind": kind}
+        s.upload = {"files": files, "missing": missing, "kind": kind}
         s.asked = False
         s.played = False
-        return {"part_size": PART_SIZE}
+        return {"upload": sorted(missing)}
 
 
-def part_link(world: World, number: int) -> str:
+def upload_links(world: World, hashes: list[str]) -> dict[str, str]:
     upload = _current(state(world))
-    offset = (number - 1) * PART_SIZE
-    if number < 1 or offset >= upload["size"]:
-        raise BackupError("No such part")
+    if not upload["missing"].keys() >= set(hashes):
+        raise BackupError("That file isn't part of this backup")
     s3, bucket = _s3()
-    return s3.generate_presigned_url("upload_part", ExpiresIn=LINK_SECONDS, Params={
-        "Bucket": bucket, "Key": upload["Key"], "UploadId": upload["UploadId"], "PartNumber": number,
-        # Signed into the link, so it can't be used to send more than was agreed.
-        "ContentLength": min(PART_SIZE, upload["size"] - offset),
-    })
+    return {
+        sha: s3.generate_presigned_url("put_object", ExpiresIn=LINK_SECONDS, Params={
+            "Bucket": bucket, "Key": f"{folder(world)}/files/{sha}",
+            # Both signed into the link: S3 refuses anything but the agreed contents.
+            "ContentLength": upload["missing"][sha],
+            "ChecksumSHA256": base64.b64encode(bytes.fromhex(sha)).decode(),
+        })
+        for sha in hashes
+    }
 
 
-def finish(world: World, etags: list[str]) -> str:
-    """Returns the name of the stored file."""
+def finish(world: World) -> str:
+    """Record the backup once every file is safely stored. Returns its name."""
     s = state(world)
     with s.lock:
         upload = _current(s)
-        s3, bucket = _s3()
-        s3.complete_multipart_upload(
-            Bucket=bucket, Key=upload["Key"], UploadId=upload["UploadId"],
-            MultipartUpload={"Parts": [
-                {"PartNumber": number, "ETag": etag} for number, etag in enumerate(etags, 1)
-            ]},
-        )
         s.upload = None
-        s.asked = False
-        stored = s3.head_object(Bucket=bucket, Key=upload["Key"])["ContentLength"]
-        if stored != upload["size"]:
-            s3.delete_object(Bucket=bucket, Key=upload["Key"])
-            s.played = True
-            raise BackupError(f"Upload is incomplete: {stored} of {upload['size']} bytes")
+        s3, bucket = _s3()
+        stored = _objects(f"{folder(world)}/files/")
+        for path, (sha, size) in upload["files"].items():
+            found = stored.get(f"{folder(world)}/files/{sha}")
+            if not found or found["Size"] != size:
+                s.played = True
+                raise BackupError(f"Upload is incomplete: {path} is missing")
+        name = f"{upload['kind']}-{datetime.now(timezone.utc):%Y-%m-%dT%H-%M-%S}.json"
+        s3.put_object(Bucket=bucket, Key=f"{folder(world)}/{name}", Body=json.dumps(upload["files"]).encode())
+        _files[f"{folder(world)}/{name}"] = upload["files"]
         s.last = datetime.now(timezone.utc)
+        try:
+            _tidy(world, upload["kind"], stored)
+        except Exception as e:  # the backup itself is safe
+            logger.warning(f"{world.name}: couldn't remove old backups ({type(e).__name__})")
+    size = sum(size for _, size in upload["files"].values())
+    sent = sum(upload["missing"].values())
+    logger.info(f"{world.name}: {upload['kind']} copy saved ({size / 1e6:,.0f} MB, {sent / 1e6:,.0f} MB of it new)")
+    return name
 
-        # Old backups go by count, not age, so a server that's off for a month
-        # keeps its history. Only ever done after a new one is safely stored.
-        same_kind = [b for b in list_backups(world) if b["kind"] == upload["kind"]]
-        for old in same_kind[KEEP[upload["kind"]]:]:
-            s3.delete_object(Bucket=bucket, Key=f"{world.shares or world.name}/{old['name']}")
-    logger.info(f"{world.name}: {upload['kind']} copy saved ({upload['size'] / 1e6:,.0f} MB)")
-    return upload["Key"].split("/")[-1]
+
+def _tidy(world: World, kind: str, stored: dict[str, dict]) -> None:
+    """Old backups go by count, not age, so a server that's off for a month keeps
+    its history. Then remove the files no remaining backup uses. Only ever done
+    after a new backup is safely stored."""
+    s3, bucket = _s3()
+    kept = list_backups(world)
+    for old in [b for b in kept if b["kind"] == kind][KEEP[kind]:]:
+        s3.delete_object(Bucket=bucket, Key=f"{folder(world)}/{old['name']}")
+        kept.remove(old)
+    used = {entry[0] for backup in kept for entry in files_in(world, backup["name"]).values()}
+    recent = datetime.now(timezone.utc) - UNUSED_AFTER
+    unused = [
+        key for key, item in stored.items()
+        if key.rsplit("/", 1)[1] not in used and item["LastModified"] < recent
+    ]
+    for start in range(0, len(unused), 1000):
+        s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key} for key in unused[start:start + 1000]]})
 
 
 def _current(s: State) -> dict:
@@ -247,3 +308,21 @@ def _current(s: State) -> dict:
         raise BackupError("No upload in progress")
     return s.upload
 
+
+# --- Getting one back by hand -------------------------------------------------
+
+def download(world: World, name: str, target: str) -> None:
+    s3, bucket = _s3()
+    for path, (sha, _) in files_in(world, name).items():
+        file = os.path.join(target, path)
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        s3.download_file(bucket, f"{folder(world)}/files/{sha}", file)
+    print(f"{name} is in {target}")
+
+
+if __name__ == "__main__":
+    from worlds import load_worlds
+
+    if len(sys.argv) != 4:
+        sys.exit("usage: backups.py <world> <backup> <folder>   (GET /worlds/<world>/backups lists them)")
+    download(load_worlds()[sys.argv[1]], sys.argv[2], sys.argv[3])

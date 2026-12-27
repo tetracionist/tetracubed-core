@@ -144,8 +144,29 @@ public class ApiLink {
         }
     }
 
+    /** The API answered, but said no. */
+    static final class Refused extends IOException {
+        Refused(String message) {
+            super(message);
+        }
+    }
+
     /** Call the API and wait for the reply. Never use this on the server thread. */
     JsonObject post(String path, Object body) throws IOException, InterruptedException {
+        try {
+            return send(path, body);
+        } catch (Refused e) {
+            throw e;
+        } catch (IOException e) {
+            // Often a connection that had just been closed. A report goes again next
+            // time anyway; anything else is worth one more try before giving up.
+            if (path.equals("/mod/report")) throw e;
+            Thread.sleep(Duration.ofSeconds(2));
+            return send(path, body);
+        }
+    }
+
+    private JsonObject send(String path, Object body) throws IOException, InterruptedException {
         HttpResponse<String> response = http.send(
                 HttpRequest.newBuilder(URI.create(config.url() + path))
                         .timeout(path.equals("/mod/report") ? Duration.ofSeconds(8) : Duration.ofMinutes(2))
@@ -155,7 +176,7 @@ public class ApiLink {
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
-            throw new IOException("the API replied HTTP " + response.statusCode() + " "
+            throw new Refused("the API replied HTTP " + response.statusCode() + " "
                     + response.body().substring(0, Math.min(200, response.body().length())));
         }
         return gson.fromJson(response.body(), JsonObject.class);
