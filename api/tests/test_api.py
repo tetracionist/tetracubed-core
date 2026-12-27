@@ -419,6 +419,19 @@ class BackupsTest(unittest.TestCase):
         mods.forget("friend")
         self.assertIsNone(mods.of("friend"))
 
+    def test_links_name_the_buckets_own_region(self):
+        """S3's general address redirects for a new bucket, and an upload can't follow a redirect."""
+        client = backups._client("eu-west-2", {"aws_access_key_id": "a", "aws_secret_access_key": "b"})
+        put = client.generate_presigned_url("put_object", ExpiresIn=60, Params={
+            "Bucket": "tetracubed-backups-abc", "Key": "friend/files/x", "ContentLength": 3,
+            "ChecksumSHA256": base64.b64encode(bytes(32)).decode()})
+        self.assertTrue(put.startswith("https://tetracubed-backups-abc.s3.eu-west-2.amazonaws.com/friend/files/x?"), put[:80])
+        self.assertIn("X-Amz-Algorithm=AWS4-HMAC-SHA256", put)
+        signed = put.split("X-Amz-SignedHeaders=")[1].split("&")[0]
+        self.assertEqual(signed, "content-length%3Bhost%3Bx-amz-checksum-sha256")  # exactly what the mod sends
+        get = client.generate_presigned_url("get_object", ExpiresIn=60, Params={"Bucket": "tetracubed-backups-abc", "Key": "k"})
+        self.assertTrue(get.startswith("https://tetracubed-backups-abc.s3.eu-west-2.amazonaws.com/k?"))
+
     def test_reports_never_wait_while_storage_is_slow(self):
         """Creating the bucket takes minutes. Reports held up that long pile up until the API refuses everyone."""
         slow, entered = threading.Event(), threading.Event()
