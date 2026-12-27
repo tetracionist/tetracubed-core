@@ -419,6 +419,30 @@ class BackupsTest(unittest.TestCase):
         mods.forget("friend")
         self.assertIsNone(mods.of("friend"))
 
+    def test_reports_never_wait_while_storage_is_slow(self):
+        """Creating the bucket takes minutes. Reports held up that long pile up until the API refuses everyone."""
+        slow, entered = threading.Event(), threading.Event()
+        def objects(prefix, real=backups._objects):
+            entered.set()
+            slow.wait(5)
+            return real(prefix)
+        backups.state(self.world).asked = True
+        with mock.patch.object(backups, "_objects", objects):
+            begin = threading.Thread(target=backups.begin, args=(self.world, {"world/level.dat": [sha("a"), 1]}))
+            begin.start()
+            entered.wait(2)
+            started = time.monotonic()
+            backups.on_report(self.world, mod_link.Report(players=["Sam"]))
+            self.assertLess(time.monotonic() - started, 0.5)
+            slow.set()
+            begin.join(5)
+        self.assertEqual(backups.state(self.world).upload["missing"], {sha("a"): 1})
+        backups.state(self.world).lock.acquire()     # and if something does hold it, a report moves on
+        started = time.monotonic()
+        backups.on_report(self.world, mod_link.Report())
+        self.assertLess(time.monotonic() - started, 0.5)
+        backups.state(self.world).lock.release()
+
     def test_old_backups_go_by_count_and_their_unused_files_with_them(self):
         other = World(name="friend-two", external=True, backup_hours=24)
         self.back_up({"world/level.dat": "theirs"}, days_ago=999, kind="daily", world=other)

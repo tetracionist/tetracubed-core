@@ -209,7 +209,11 @@ def on_report(world: World, report: mod_link.Report) -> None:
         return
     s = state(world)
     now = datetime.now(timezone.utc)
-    with s.lock:
+    # Reports arrive every few seconds and must never wait: if something else is
+    # busy with this world's backups, the next report will do.
+    if not s.lock.acquire(blocking=False):
+        return
+    try:
         s.played = s.played or bool(report.players)
         if now < s.next_try:
             return
@@ -221,6 +225,8 @@ def on_report(world: World, report: mod_link.Report) -> None:
                 _ask(world, s)
             return
         s.next_try = now + RETRY  # pushed back to now once loading succeeds
+    finally:
+        s.lock.release()
     threading.Thread(target=_load, args=(world, s), daemon=True).start()
 
 
@@ -275,17 +281,21 @@ def _check(files: dict[str, list], world: World, jars: list[str] = ()) -> None:
 def begin(world: World, files: dict[str, list], shared: bool = False) -> dict:
     """Agree what a backup will hold. Returns the files S3 doesn't have yet."""
     s = state(world)
+    # Only when asked: a leaked token can't be used to push out good backups.
+    if not s.asked and not shared:
+        raise BackupError("No backup was requested")
+    _check(files, world, [] if shared else s.jars)
+    # Asking S3 can take minutes the first time, while the bucket is created, so
+    # it's done before taking the lock. Holding it would stall every report.
+    stored = _objects(f"{folder(world)}/files/")
+    weekly = [b["time"] for b in list_backups(world) if b["kind"] == "weekly"]
     with s.lock:
-        # Only when asked: a leaked token can't be used to push out good backups.
         if not s.asked and not shared:
             raise BackupError("No backup was requested")
-        _check(files, world, [] if shared else s.jars)
-        stored = _objects(f"{folder(world)}/files/")
         missing = {
             sha: size for sha, size in files.values() if f"{folder(world)}/files/{sha}" not in stored
         }
         now = datetime.now(timezone.utc)
-        weekly = [b["time"] for b in list_backups(world) if b["kind"] == "weekly"]
         kind = "shared" if shared else "weekly" if not weekly or now - weekly[0] >= timedelta(days=7) else "daily"
         s.upload = {"files": files, "missing": missing, "kind": kind}
         s.asked = False
@@ -312,11 +322,12 @@ def upload_links(world: World, hashes: list[str]) -> dict[str, str]:
 def finish(world: World) -> str:
     """Record the backup once every file is safely stored. Returns its name."""
     s = state(world)
+    _current(s)
+    s3, bucket = _s3()
+    stored = _objects(f"{folder(world)}/files/")  # before the lock, so reports never wait on S3
     with s.lock:
         upload = _current(s)
         s.upload = None
-        s3, bucket = _s3()
-        stored = _objects(f"{folder(world)}/files/")
         for path, (sha, size) in upload["files"].items():
             found = stored.get(f"{folder(world)}/files/{sha}")
             if not found or found["Size"] != size:
