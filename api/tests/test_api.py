@@ -906,7 +906,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.report("sams", token=token).status_code, 401)
         self.assertNotIn("sams", worlds_from({"other": {}}))
         self.assertNotEqual(link("sams").json()["code"], token)  # a new code each time
-        self.assertIsNone(self.worlds["sams"].backup_hours)
+        self.assertEqual(self.worlds["sams"].backup_hours, 24)  # backed up unless that's switched off
 
     def test_settings_can_be_changed_within_their_limits(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -915,7 +915,10 @@ class ApiTest(unittest.TestCase):
             f"/worlds/{world}/settings", json={"setting": setting, "value": value}, headers=self.user).status_code
         self.assertEqual(self.http.put("/worlds/creative/settings", json={"setting": "pause_minutes", "value": 5}).status_code, 401)
         self.assertEqual(self.world("creative")["settings"], {"pause_minutes": 15, "keep_paused_days": 7})
-        self.assertEqual(self.world("friend")["settings"], {"backup_hours": 0})
+        self.assertEqual(self.world("friend")["settings"], {"backup_hours": 24})  # on unless switched off
+        self.assertEqual(put("friend", "backup_hours", 0), 200)
+        self.assertEqual(worlds_from({"friend": {"external": True}})["friend"].backup_hours, 0)  # and off stays off
+        self.assertEqual(put("friend", "backup_hours", 24), 200)
         for world, setting, value in (
             ("creative", "pause_minutes", -1), ("creative", "pause_minutes", 1441), ("creative", "cpu", 1),
             ("creative", "backup_hours", 6), ("friend", "pause_minutes", 5), ("friend", "backup_hours", 169),

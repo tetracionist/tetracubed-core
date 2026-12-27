@@ -239,7 +239,7 @@ def _load(world: World, s: State) -> None:
 def request(world: World) -> None:
     """A person asked for a backup now."""
     if not world.backup_hours:
-        raise BackupError(f"Backups aren't turned on for {world.name}")
+        raise BackupError(f"Backups are switched off for {world.name}. Choose how often in its settings first")
     if not mod_link.current(world.name):
         raise BackupError(f"{world.name} isn't online")
     s = state(world)
