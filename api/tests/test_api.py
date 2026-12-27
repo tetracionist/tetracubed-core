@@ -633,8 +633,15 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(code, self.http.get("/worlds/friend/mod-code", headers=self.user).json()["code"])
         self.assertEqual(mod_server.CERTIFICATE.stat().st_mode & 0o777, 0o600)
 
-        server = mod_server.start(main.mod_app)
+        with mock.patch.object(mod_server.logger, "info") as said:
+            server = mod_server.start(main.mod_app)
         self.addCleanup(setattr, server, "should_exit", True)
+        said.assert_called_once_with(f"Mods can connect on port {address.split(':')[1]}")
+        for bad in (address, "203.0.113.9", "203.0.113.9:port"):  # in use, no port, not a number
+            with mock.patch.dict(os.environ, PUBLIC_ADDRESS=bad), mock.patch.object(mod_server.logger, "error") as said:
+                self.assertIsNone(mod_server.start(main.mod_app))
+            self.assertIn("Mods can't connect", said.call_args[0][0])
+            self.assertNotIn("203.0.113.9", said.call_args[0][0])
         where, fingerprint, token = code.split("/")
         for _ in range(50):
             try:

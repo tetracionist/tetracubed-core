@@ -6,6 +6,7 @@ else. So there's no domain to buy, and nobody can pretend to be this API.
 """
 import hashlib
 import os
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -22,6 +23,7 @@ from worlds import World
 # Outside the app folder, which every deploy overwrites. Losing this file means
 # sending everyone a new code.
 CERTIFICATE = Path.home() / ".config/tetracubed/mod-link.pem"
+API_PORT = 8000  # the private API, set in deploy/run.sh
 MAX_BODY = 8_000_000  # a big world's list of files
 
 
@@ -66,19 +68,33 @@ class SmallBodies:
 
 
 def start(app: FastAPI) -> uvicorn.Server | None:
+    """Listen for mods, and say in the log whether that worked: nothing else shows it."""
     address = os.getenv("PUBLIC_ADDRESS")
     if not address:
+        logger.info("Mods can't connect yet: PUBLIC_ADDRESS isn't set")
         return None
     try:
+        port = int(address.rpartition(":")[2])
+        if port == API_PORT:
+            raise ValueError(f"port {port} is the private API's own. Choose another, such as 8443")
+        # Claim the port here, not in the thread, so a failure is caught and reported.
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("0.0.0.0", port))
+        listener.listen(100)  # so a second claim on the port fails, instead of sharing it
         server = uvicorn.Server(uvicorn.Config(
-            SmallBodies(app), host="0.0.0.0", port=int(address.rpartition(":")[2]), log_level="warning",
+            # No logging setup of its own: that would also silence the private API's log.
+            SmallBodies(app), log_config=None, access_log=False,
             ssl_certfile=certificate(), limit_concurrency=30, lifespan="off",
             # Longer than the 30 seconds a mod keeps an idle connection, so it's always the
             # mod that closes it. Otherwise a request can be sent just as we hang up.
             timeout_keep_alive=65,
         ))
     except Exception as e:  # the rest of the API must still start
-        logger.error(f"Mods can't connect. PUBLIC_ADDRESS must look like 1.2.3.4:8443 ({type(e).__name__}: {e})")
+        # Not the address itself: these logs are public.
+        logger.error("Mods can't connect: couldn't listen on the port in PUBLIC_ADDRESS, which must "
+                     f"look like 1.2.3.4:8443 ({type(e).__name__}: {str(e).replace(address, 'the address')})")
         return None
-    threading.Thread(target=server.run, daemon=True).start()
+    threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True).start()
+    logger.info(f"Mods can connect on port {port}")
     return server
