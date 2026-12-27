@@ -134,13 +134,22 @@ def _added(name: str, settings: dict) -> World:
 
 
 def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | None = None,
-        minecraft_version: str | None = None) -> World:
+        minecraft_version: str | None = None, shares: str | None = None) -> World:
     """Add a world while running: one we host on AWS, or a server hosted elsewhere
-    whose mod can then connect. Kept across restarts and deploys."""
+    whose mod can then connect. Kept across restarts and deploys. One on AWS can
+    be given a server hosted elsewhere to share: it then runs that server's world
+    whenever the server itself is off."""
     if not re.fullmatch(NAME, name):
         raise ValueError("A name is up to 20 lowercase letters, numbers and dashes, starting with a letter")
     if name in worlds:
         raise ValueError(f"There's already a world called {name}")
+    if shares:
+        if not hosted:
+            raise ValueError("Only a world on AWS can run another server's world")
+        if shares not in worlds or not worlds[shares].external:
+            raise ValueError(f"{shares} isn't a server hosted elsewhere")
+        if taken := next((world.name for world in worlds.values() if world.shares == shares), None):
+            raise ValueError(f"{taken} already runs {shares}'s world on AWS")
     removed = _read(REMOVED_FILE)
     if name in removed:
         # One from worlds.json that was removed: put it back exactly as it was.
@@ -163,6 +172,8 @@ def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | N
         settings |= {"hosted": True, **SIZES[size]}
         if minecraft_version:
             settings["minecraft_version"] = minecraft_version
+        if shares:
+            settings["shares"] = shares
     added[name] = settings
     _write(LINKED_FILE, added)
     worlds[name] = _added(name, settings)

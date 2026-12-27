@@ -188,6 +188,8 @@ def describe(world: World) -> dict:
         "state": state,
         "external": world.external,
         "linked": world.linked,
+        "shares": world.shares,  # on AWS: the self-hosted server whose world this runs
+        "shared_by": next((other.name for other in WORLDS.values() if other.shares == world.name), None),
         "removable": world.name != DEFAULT_WORLD,
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
@@ -220,6 +222,7 @@ class NewWorld(BaseModel):
     hosted: bool = False  # on our AWS, rather than a server hosted elsewhere
     size: str | None = Field(default=None, max_length=10)
     minecraft_version: str | None = Field(default=None, max_length=20)
+    shares: str | None = Field(default=None, max_length=40)  # on AWS: run this self-hosted server's world while it's off
 
 
 @app.post("/worlds", status_code=201, dependencies=[LoggedIn])
@@ -228,15 +231,16 @@ def add_world(new: NewWorld):
     if not new.hosted and not os.getenv("PUBLIC_ADDRESS"):
         raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
     try:
-        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version)
+        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version, new.shares)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if world.external:
         logger.info(f"{world.name} was linked. It's online once its mod connects")
         return {"name": world.name, "hosted": False, "code": mod_server.mod_code(world)}
     cost = usage.hourly_cost(world)
-    logger.info(f"{world.name} was added on AWS ({new.size}, about ${cost:.2f} an hour while it's on)")
-    return {"name": world.name, "hosted": True, "an_hour": round(cost, 3)}
+    sharing_ = f", to run {world.shares}'s world while that server is off" if world.shares else ""
+    logger.info(f"{world.name} was added on AWS ({new.size}, about ${cost:.2f} an hour while it's on){sharing_}")
+    return {"name": world.name, "hosted": True, "an_hour": round(cost, 3), "shares": world.shares}
 
 
 @app.delete("/worlds/{name}", dependencies=[LoggedIn])

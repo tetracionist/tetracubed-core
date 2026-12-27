@@ -1161,6 +1161,27 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.http.post("/worlds", json={"name": "friend"}, headers=self.user).status_code, 201)
         self.assertEqual(set(load_worlds(path)), {"tetracubed", "creative", "friend"})
 
+    def test_a_world_on_aws_can_be_added_to_run_a_self_hosted_servers_world(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE", "REMOVED_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / f"{file}.json"))
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        self.enterContext(mock.patch.object(mod_server, "mod_code", return_value="code"))
+        add = lambda **body: self.http.post("/worlds", json=body, headers=self.user)
+        self.assertEqual(add(name="sams").status_code, 201)
+        for bad in (dict(name="a", shares="sams"),                                   # not on AWS
+                    dict(name="a", hosted=True, size="small", shares="creative"),    # not hosted elsewhere
+                    dict(name="a", hosted=True, size="small", shares="nope")):
+            self.assertEqual(add(**bad).status_code, 400, bad)
+        made = add(name="sams-ecs", hosted=True, size="small", minecraft_version="26.2", shares="sams")
+        self.assertEqual((made.status_code, made.json()["shares"]), (201, "sams"))
+        self.assertIn("already runs", add(name="sams-two", hosted=True, size="small", shares="sams").json()["detail"])
+        self.assertEqual((self.world("sams-ecs")["shares"], self.world("sams")["shared_by"]), ("sams", "sams-ecs"))
+        self.assertEqual(backups.folder(self.worlds["sams-ecs"]), "sams")           # they keep their files together
+        again = load_worlds(main.worlds.WORLDS_FILE)                                # and after a restart
+        self.assertEqual((again["sams-ecs"].shares, again["sams-ecs"].external), ("sams", False))
+        self.assertIn("sams-ecs runs this world", self.http.delete("/worlds/sams", headers=self.user).json()["detail"])
+
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])
         self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)
