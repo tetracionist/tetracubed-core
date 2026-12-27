@@ -981,7 +981,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((world.external, world.cpu, world.memory, world.minecraft_version, world.s3_prefix),
                          (False, 1024, 4096, "26.2", "/worlds/build/"))
         again = worlds_from({"other": {}})["build"]  # as provision.py and a restarted API see it
-        self.assertEqual((again.external, again.cpu, again.stack_name), (False, 1024, "tetracubed-world-build"))
+        self.assertEqual((again.external, again.cpu, again.stack_name), (False, 1024, "world-build"))
 
         with mock.patch.object(operations, "provision", return_value={}) as run:
             self.assertEqual(self.http.post("/worlds/build/start", headers=self.user).status_code, 202)

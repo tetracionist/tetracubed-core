@@ -90,7 +90,7 @@ def announce(world: World) -> None:
 
 
 def ask_pulumi(world: World) -> Status:
-    stack = provision.world_stack(world)
+    stack = provision.existing_stack(world.stack_name)
     state = provision.world_state(stack)
     if state == "running":
         found = provision.outputs(stack)

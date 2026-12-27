@@ -162,30 +162,6 @@ def existing_stack(name: str) -> auto.Stack | None:
         return None
 
 
-_renamed: set[str] = set()  # worlds whose stack is known to be under its new name
-
-
-def world_stack(world: World) -> auto.Stack | None:
-    """A world's stack, if it has one. Always go through this: a stack still under
-    its old name is renamed first, which keeps everything in it. Opening the new
-    name without doing so would make a running world look stopped."""
-    stack = existing_stack(world.stack_name)
-    if world.name in _renamed:
-        return stack
-    old = existing_stack(world.old_stack_name)
-    if old and (not stack or resource_urns(old)):
-        if stack:
-            if resource_urns(stack):
-                raise RuntimeError(f"Both {world.old_stack_name} and {world.stack_name} hold parts of {world.name}. "
-                                   "Sort that out in Pulumi before changing this world")
-            stack.workspace.remove_stack(world.stack_name)  # an empty one, made before the old was found
-        logger.info(f"Renaming the stack {world.old_stack_name} to {world.stack_name}")
-        old.rename(world.stack_name)
-        stack = existing_stack(world.stack_name)
-    _renamed.add(world.name)
-    return stack
-
-
 def resource_urns(stack: auto.Stack | None) -> list[str]:
     """Real resources in a stack (ignoring the stack itself and its providers)."""
     if not stack:
@@ -211,7 +187,7 @@ def world_state(stack: auto.Stack | None) -> str:
 
 def world_outputs(world: World) -> dict:
     """What the API reports. Empty when the world isn't provisioned."""
-    stack = world_stack(world)
+    stack = existing_stack(world.stack_name)
     found = outputs(stack)
     # Pausing leaves the old outputs behind, including an address AWS has taken back.
     if found and world_state(stack) == "paused":
@@ -242,7 +218,6 @@ def start(world: World) -> dict:
         raise RuntimeError(f"The old '{LEGACY_STACK}' stack is half-deployed. Stop the server first.")
 
     base = ensure_base()
-    world_stack(world)  # before opening it by name, in case it's still under its old one
     stack = open_stack(world.stack_name, lambda: world_program(world, base))
 
     # Already running: only repair the server and DNS (a restarted task gets a
@@ -271,7 +246,7 @@ def pause(world: World) -> dict:
     if world.name == DEFAULT_WORLD and resource_urns(existing_stack(LEGACY_STACK)):
         raise RuntimeError(f"Running on the old '{LEGACY_STACK}' stack, which can't pause. Stop it instead.")
     targets = [
-        urn for urn in resource_urns(world_stack(world))
+        urn for urn in resource_urns(existing_stack(world.stack_name))
         if urn.endswith(("::ddns-update", "::ecs-service-manager", "::efs-to-s3-auto"))
     ]
     if not targets:
@@ -281,7 +256,6 @@ def pause(world: World) -> dict:
 
 
 def stop(world: World) -> dict:
-    world_stack(world)  # before finding it by name, in case it's still under its old one
     names = [world.stack_name] + ([LEGACY_STACK] if world.name == DEFAULT_WORLD else [])
     for name in names:
         if resource_urns(existing_stack(name)):
