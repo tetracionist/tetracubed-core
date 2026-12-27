@@ -128,6 +128,42 @@ class ModJarTest(unittest.TestCase):
         self.assertIsNone(self.find("26.4", side_effect=mod_link.requests.ConnectionError))
 
 
+class BringOverTest(unittest.TestCase):
+    """Stacks are moved from the project's old name. See provision.bring_over."""
+
+    def stacks(self, old, new):
+        """Each is None (no such stack) or the URNs it holds."""
+        made = {}
+        def select(stack_name, project_name, program, work_dir=None):
+            held = old if project_name == provision.OLD_PROJECT else new
+            if held is None:
+                raise provision.auto.StackNotFoundError(mock.Mock(stderr="", stdout="", code=1))
+            stack = made.setdefault(project_name, mock.Mock())
+            stack.export_stack.return_value.deployment = {"resources": [{"urn": urn, "custom": True, "type": "aws:s3:Bucket"} for urn in held]}
+            stack.workspace.pulumi_command.run.return_value.stdout = "org/tetracubed-api/backups\n"
+            return stack
+        self.enterContext(mock.patch.object(provision.auto, "select_stack", select))
+        self.enterContext(mock.patch.object(provision, "_brought_over", set()))
+        return made
+
+    def test_a_stack_left_under_the_old_name_is_moved(self):
+        made = self.stacks(old=["urn:pulumi:backups::tetracubed-api::aws:s3:Bucket::b"], new=None)
+        provision.bring_over("backups")
+        made["tetracubed-api"].rename.assert_called_once_with("org/tetracubed/backups")
+
+    def test_the_moved_stack_answering_to_its_old_name_is_left_alone(self):
+        """Seen live: the old name led to the stack already in use, and backups stopped."""
+        urns = ["urn:pulumi:backups::tetracubed::aws:s3:Bucket::b"]
+        made = self.stacks(old=urns, new=urns)
+        provision.bring_over("backups")
+        self.assertFalse(made["tetracubed-api"].rename.called or made["tetracubed"].workspace.remove_stack.called)
+
+    def test_resources_under_both_names_are_never_guessed_at(self):
+        self.stacks(old=["urn:pulumi:backups::tetracubed-api::aws:s3:Bucket::b"], new=["urn:pulumi:backups::tetracubed::aws:s3:Bucket::b"])
+        with self.assertRaises(RuntimeError):
+            provision.bring_over("backups")
+
+
 class WorldStateTest(unittest.TestCase):
     def state(self, *names):
         urns = [f"urn:pulumi:world-a::tetracubed-api::some:Type::{name}" for name in names]
