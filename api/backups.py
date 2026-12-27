@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
 from loguru import logger
 
 import mod_link
@@ -94,10 +96,24 @@ def _s3():
                     "aws_secret_access_key": env["AWS_SECRET_ACCESS_KEY"],
                     "aws_session_token": env.get("AWS_SESSION_TOKEN"),
                 }
+            bucket = _bucket()
             region = os.getenv("AWS_REGION") or "eu-west-2"
-            client = boto3.client("s3", region_name=region, **keys)
-            _aws = (time.monotonic(), client, _bucket())
+            try:  # where the bucket really is, in case it isn't where this API is set to work
+                found = boto3.client("s3", region_name=region, **keys).get_bucket_location(Bucket=bucket)
+                region = found.get("LocationConstraint") or "us-east-1"
+            except ClientError:
+                pass  # not allowed to ask, so trust the setting
+            _aws = (time.monotonic(), _client(region, keys), bucket)
         return _aws[1], _aws[2]
+
+
+def _client(region: str, keys: dict):
+    """Links must name the bucket's own region. S3's general address answers a new
+    bucket with a redirect (HTTP 307) for its first hours, and an upload can't follow one."""
+    return boto3.client(
+        "s3", region_name=region, endpoint_url=f"https://s3.{region}.amazonaws.com", **keys,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+    )
 
 
 def _bucket() -> str:
