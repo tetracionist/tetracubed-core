@@ -90,6 +90,12 @@ def current(name: str) -> Report | None:
     return report if report and time.monotonic() - received < ONLINE_SECONDS else None
 
 
+def forget(name: str) -> None:
+    """A world that no longer exists."""
+    for state in (_reports, _commands):
+        state.pop(name, None)
+
+
 def queue(name: str, command: dict) -> None:
     """Sent in reply to the mod's next report."""
     _commands.setdefault(name, []).append(command)
