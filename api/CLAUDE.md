@@ -117,6 +117,8 @@ The `/tetracubed/*` endpoints are for the current Discord bot: default world onl
 
 `.github/workflows/api.yml` tests every change, then deploys `main` to the Oracle server, but only when the repository variable `DEPLOY_API` is `true`. It copies this folder to `REMOTE_DIR` (default `/home/tetracubed-fox/tetracubed-api`), writes `.env` from GitHub secrets, and restarts the `tetracubed-api` systemd user service. `setup-user.sh` sets up a new server.
 
+After deploying, the workflow tries the mod port from GitHub and notes whether it could be reached. It never prints the address.
+
 The server folder, service, Pulumi project and ESC environment are still called `tetracubed-api`. Don't rename the Pulumi project: every world's state is stored under it.
 
 ## Auth model
