@@ -31,7 +31,7 @@ public record Config(String code, Map<String, Boolean> modules) {
     private static final Set<String> TURNED_ON_BY_API = Set.of(
             Objects.requireNonNullElse(System.getenv("TETRACUBED_ENABLE"), "").split(","));
     private static final List<String> ALL = List.of(
-            "status", "announcements", "sessions", "safe_stop", "backups", "sharing", "commands", "restore");
+            "status", "announcements", "sessions", "safe_stop", "backups", "sharing", "commands", "restore", "updates");
 
     public boolean isOn(String module) {
         if (!OPT_IN.contains(module)) return modules.getOrDefault(module, true);
@@ -60,10 +60,27 @@ public record Config(String code, Map<String, Boolean> modules) {
         return code.split("/")[2];
     }
 
+    private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
+
+    /** The same settings with a different code. */
+    Config withCode(String code) {
+        return new Config(code.strip(), modules);
+    }
+
+    void save() {
+        try {
+            Files.createDirectories(FILE.getParent());
+            Files.writeString(FILE, GSON.toJson(this));
+        } catch (IOException e) {
+            // It still works until the next restart, which is when it would be read.
+            TetracubedCore.LOG.error("Couldn't save the code to {}: {}", FILE, e.getMessage());
+        }
+    }
+
     public static Config load() {
-        Path path = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
+        Path path = FILE;
         Config file = new Config("", new TreeMap<>(Map.of(
-                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", false, "restore", false)));
+                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", false, "restore", false, "updates", true)));
         try {
             if (Files.exists(path)) {
                 Config read = GSON.fromJson(Files.readString(path), Config.class);

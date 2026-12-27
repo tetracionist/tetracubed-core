@@ -27,8 +27,9 @@ import net.minecraft.server.MinecraftServer;
  * status and any queued events, and receives commands in the reply.
  *
  * All networking happens on its own thread, so a slow or missing API can never
- * lag the game. Unsent events are kept and retried. Nothing is written to the
- * server's console: problems are sent to the API, which does the logging.
+ * lag the game. Unsent events are kept and retried. Problems are sent to the API,
+ * which does the logging; the server's console only hears whether the link has
+ * ever worked.
  */
 public class ApiLink {
     private static final int INTERVAL_SECONDS = 5;
@@ -38,21 +39,44 @@ public class ApiLink {
     private record Event(String type, String message) {}
 
     private final Gson gson = new Gson();
-    private final HttpClient http;
+    private volatile HttpClient http; // null until there's a code
     private final ScheduledExecutorService thread = newThread("tetracubed-api");
     private final ScheduledExecutorService clock = newThread("tetracubed-clock");
     private final List<Consumer<MinecraftServer>> everySecond = new ArrayList<>();
     private final LinkedBlockingDeque<Event> events = new LinkedBlockingDeque<>(MAX_EVENTS);
     private final Map<String, BiConsumer<MinecraftServer, JsonObject>> commands = new ConcurrentHashMap<>();
-    private final Config config;
+    private volatile Config config;
+    private volatile long created;
+    private volatile String lastProblem;
+    private boolean linked; // a report has got through at least once
+    private boolean warned;
     private volatile Map<String, Object> status = Map.of();
 
     ApiLink(Config config) {
+        use(config);
+    }
+
+    /** Start using this code. Also how a running server is linked, or given a new code. */
+    void use(Config config) {
         this.config = config;
-        this.http = HttpClient.newBuilder()
+        this.http = !config.isConnected() ? null : HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1) // all uvicorn speaks
                 .sslContext(OnlyTrust.certificate(config.fingerprint()))
                 .connectTimeout(Duration.ofSeconds(5)).build();
+        created = System.nanoTime();
+        linked = false;
+        warned = false;
+    }
+
+    Config config() {
+        return config;
+    }
+
+    /** Report in now. Returns null if that worked, or what went wrong. Never on the server thread. */
+    String check(MinecraftServer server) {
+        if (http == null) return "no code has been set. Use: tetracubed link <code>";
+        send(server);
+        return linked ? null : lastProblem;
     }
 
     /** Queue something for Discord, or for the API itself if the message is empty. */
@@ -127,6 +151,7 @@ public class ApiLink {
     }
 
     private void send(MinecraftServer server) {
+        if (http == null) return; // not linked yet. Events wait until it is.
         List<Event> batch = new ArrayList<>(events);
         JsonObject body = gson.toJsonTree(status).getAsJsonObject();
         body.add("events", gson.toJsonTree(batch));
@@ -136,12 +161,18 @@ public class ApiLink {
 
             // By identity: an equal event queued during the request must survive.
             events.removeIf(event -> batch.stream().anyMatch(sent -> sent == event));
+            if (!linked) TetracubedCore.LOG.info("Connected to the Tetracubed API");
+            linked = true;
             if (server != null) run(server, reply);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
             // The API is offline, so try again next time. Catch everything: an
             // exception here would silently end the schedule.
+            lastProblem = e instanceof Refused && e.getMessage().contains("HTTP 401")
+                    ? "the API refused the code. Ask for a new one"
+                    : "the API couldn't be reached. Check the code was pasted whole";
+            sayIfNeverLinked();
         }
     }
 
@@ -150,6 +181,17 @@ public class ApiLink {
         Refused(String message) {
             super(message);
         }
+    }
+
+    /**
+     * Whoever set this up needs to know if it has never worked. Said once, after
+     * giving it a minute, and then nothing more: an API that goes offline later is
+     * not this server's problem.
+     */
+    private void sayIfNeverLinked() {
+        if (linked || warned || System.nanoTime() - created < 60_000_000_000L) return;
+        warned = true;
+        TetracubedCore.LOG.warn("Not connected to the Tetracubed API: {}. Still trying, quietly.", lastProblem);
     }
 
     /** Call the API and wait for the reply. Never use this on the server thread. */
@@ -173,7 +215,9 @@ public class ApiLink {
     }
 
     private JsonObject send(String path, Object body) throws IOException, InterruptedException {
-        HttpResponse<String> response = http.send(
+        HttpClient client = http;
+        if (client == null) throw new IOException("no code has been set");
+        HttpResponse<String> response = client.send(
                 HttpRequest.newBuilder(URI.create(config.url() + path))
                         .timeout(path.equals("/mod/report") ? Duration.ofSeconds(8) : Duration.ofMinutes(2))
                         .header("Authorization", "Bearer " + config.token())

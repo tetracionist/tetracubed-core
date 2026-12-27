@@ -12,6 +12,7 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `sharing` | Lets the world be hosted on ECS while this server is off. Off unless you turn it on |
 | `commands` | Lets the API change this server's whitelist, and nothing else. Off unless you turn it on |
 | `restore` | Lets a backup be restored from Discord. Off unless you turn it on |
+| `updates` | Downloads newer versions of this mod. On unless you turn it off |
 
 ## How it works
 
@@ -31,7 +32,7 @@ Minecraft events ─> modules ─> ApiLink ──(every 5s: status + events)─�
 
 **On ECS:** nothing to do. Once `PUBLIC_ADDRESS` is set on the API, each world gets the mod and its code when it starts.
 
-**Anywhere else:** link the server and get its code, either with `/link-server` in Discord or by adding it to the API's `worlds.json` with `"external": true` and calling `GET /worlds/<name>/mod-code`. Then put the mod and Fabric API in the server's `mods` folder, start it once, paste the code into `config/tetracubed/config.json` as `"code"`, and restart. Or use Docker Compose:
+**Anywhere else:** link the server and get its code, either with `/link-server` in Discord or by adding it to the API's `worlds.json` with `"external": true` and calling `GET /worlds/<name>/mod-code`. Put the mod and Fabric API in the server's `mods` folder and start it. Then type `tetracubed link <code>` in the server console, or have an operator type `/tetracubed link <code>` in game. It replies whether it connected, and there's no restart. `tetracubed status` checks it again later, and the same command swaps in a new code. You can also put the code in `config/tetracubed/config.json` as `"code"` before starting, or use Docker Compose:
 
 ```yaml
 services:
@@ -67,7 +68,7 @@ Off unless you add `"restore": true` to `modules` in `config/tetracubed/config.j
 
 ## Console
 
-The mod stays quiet. Problems go to the API's log, not this server's console, and an unreachable API never stops the server or fills the log. The only lines it prints are a config file it can't read, a missing code, one line while it waits for the newest world, and one when it restores a backup.
+The mod stays quiet. Problems go to the API's log, not this server's console, and an unreachable API never stops the server or fills the log. It says once that it has connected, or once that it hasn't managed to after a minute. Beyond that, the only lines it prints are a config file it can't read, a missing code, one line while it waits for the newest world, and one when it restores a backup.
 
 ## Backups
 
@@ -77,13 +78,19 @@ Turned on per world with `backup_hours` in the API's `worlds.json`. The mod save
 
 **To restore:** on a computer that's logged in to Pulumi, run `uv run python backups.py <world> <backup> <folder>` in `api/` (`GET /worlds/<world>/backups` lists them). Then stop the server, move the old `world` folder somewhere safe, copy the folder's contents into the server folder, and start again with the same mods and Minecraft version.
 
+## Updates
+
+When a newer version is released for your Minecraft version, the mod downloads it into `mods` next to the running one, and says so once in the console. Nothing changes until the server next restarts: Fabric then loads the newer jar, and that one deletes the older copy.
+
+It only downloads from this project's GitHub releases, and only keeps a file that matches the fingerprint the API sent, so a damaged or swapped download is thrown away. That doesn't protect against a bad release being published in the first place. To update by hand instead, set `"updates": false` in `modules`.
+
 ## What other people can do to this server
 
-`sharing`, `commands` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads. Worlds the API hosts itself have `commands` and `restore` turned on for them.
+`sharing`, `commands` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads, apart from `updates`, which replaces this mod with a newer version of itself. Worlds the API hosts itself have `commands` and `restore` turned on for them.
 
 ## Settings
 
-Turn modules off in `config/tetracubed/config.json`. Keep the code private: it contains this world's token.
+Turn modules off in `config/tetracubed/config.json`. Changes to modules take effect at the next start, and `sharing` only starts on a server that was already linked when it started. Keep the code private: it contains this world's token.
 
 ## Build
 

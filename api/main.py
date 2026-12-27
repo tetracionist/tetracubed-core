@@ -30,6 +30,7 @@ import operations
 import players
 import provision
 import sharing
+import updates
 import usage
 import watcher
 import worlds
@@ -189,6 +190,9 @@ def describe(world: World) -> dict:
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
+        "connected": mod_link.connected(world.name),  # when its mod first and last got through
+        "mod": {"version": report.mod_version, "newer": updates.available(report.mod_version)}
+        if report and report.mod_version else None,
         "restore": backups.pending_restore(world, look_up=False),
         "usage": None if world.external else usage.this_month(world),
         # What can be changed while running, for the bot's menu.
@@ -366,6 +370,7 @@ def get_logs(after: int = 0):
 def mod_world(token: Annotated[str, Depends(oauth2_scheme)]) -> World:
     world = mod_link.authenticate(token, WORLDS)
     if not world:
+        mod_link.refused(token, WORLDS)
         raise HTTPException(status_code=401, detail="Invalid mod token")
     return world
 
