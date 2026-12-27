@@ -127,7 +127,10 @@ jobs:
           # Fails the deploy if the API isn't running, such as when it crashes on startup.
           ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "
             export XDG_RUNTIME_DIR=/run/user/\$(id -u)
-            journalctl --user -u tetracubed-api --since '2 minutes ago' --no-pager
+            # These logs are public: show only what this run has logged since it started,
+            # not earlier activity, and without the server's name.
+            started=\$(systemctl --user show -p ActiveEnterTimestamp --value tetracubed-api)
+            journalctl --user -u tetracubed-api -o cat --no-pager --since \"\$started\"
             systemctl --user is-active tetracubed-api
           "
 
