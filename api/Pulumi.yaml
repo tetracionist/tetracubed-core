@@ -1,4 +1,4 @@
-name: tetracubed-api
+name: tetracubed
 runtime:
   name: python
   options:

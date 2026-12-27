@@ -18,7 +18,7 @@ uv run python provision.py start sandbox   # start/stop a world without the API
 uv run python provision.py base            # apply changes to the shared base stack
 ```
 
-Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`). You must be logged into Pulumi; AWS credentials are supplied by ESC.
+Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from the ESC environment `tetracubed-api/dev`. You must be logged into Pulumi; AWS credentials are supplied by ESC.
 
 ## Architecture
 
@@ -41,7 +41,7 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 
 **Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Only one runs at a time, because the server is small; the rest wait their turn. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
 
-**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
+**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. The project used to be called `tetracubed-api`: `open_stack` and `existing_stack` move a stack over from it the first time it's needed, keeping everything in it, so always reach stacks through those two. ESC settings are read under either project's name (`config.Esc`). `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
 
 ### Lifecycle
 
@@ -132,7 +132,7 @@ The `/tetracubed/*` endpoints are for the current Discord bot: default world onl
 
 After deploying, the workflow tries the mod port from GitHub and notes whether it could be reached. It never prints the address.
 
-The server folder, service, Pulumi project and ESC environment are still called `tetracubed-api`. Don't rename the Pulumi project: every world's state is stored under it.
+The server folder, service and ESC environment are still called `tetracubed-api`. The Pulumi project is `tetracubed`; if it's ever renamed again, stacks must be moved the way `provision.bring_over` does, or running worlds are lost track of.
 
 ## Auth model
 
