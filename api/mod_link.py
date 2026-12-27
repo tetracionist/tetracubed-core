@@ -221,12 +221,13 @@ def allows(name: str, module: str) -> bool | None:
     return _allowed[name].get(module, False) if name in _allowed else None
 
 
-def ask(name: str, command: str, timeout: float = 20) -> str:
-    """Have the mod run a server command, and return what the server said."""
+def ask(name: str, command: str, timeout: float = 20, module: str = "commands") -> str:
+    """Have the mod run a server command, and return what the server said.
+    `module` is what that server's owner must have switched on for it."""
     if not current(name):
         raise NotConnected(f"{name} isn't online with its mod connected")
-    if allows(name, "commands") is False:
-        raise NotConnected(f"{name}'s owner hasn't turned this on. It's \"commands\" in the mod's settings")
+    if allows(name, module) is False:
+        raise NotConnected(f"{name}'s owner hasn't turned this on. It's \"{module}\" in the mod's settings")
     asked = secrets.token_hex(8)
     done, answer = _asked[asked] = (threading.Event(), [])
     queue(name, {"type": "run", "id": asked, "command": command})  # sent with its next report

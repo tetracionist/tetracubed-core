@@ -99,7 +99,7 @@ def world_program(world: World, base: dict):
     mod_env, mods = {}, list(world.mods)
     if os.getenv("PUBLIC_ADDRESS"):
         # These are opt-in for other people's servers. The worlds we host are ours to manage.
-        mod_env = {"TETRACUBED_CODE": mod_code(world), "TETRACUBED_ENABLE": "commands,restore"}
+        mod_env = {"TETRACUBED_CODE": mod_code(world), "TETRACUBED_ENABLE": "commands,ops,restore"}
         if world.shares:
             mod_env["TETRACUBED_SHARED"] = "true"
         if jar := mod_jar(config.minecraft_version):

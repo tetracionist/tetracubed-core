@@ -1029,6 +1029,41 @@ class ApiTest(unittest.TestCase):
         with mock.patch.object(mod_link, "ask", side_effect=TimeoutError("creative didn't answer")):
             self.assertEqual(change(action="list").status_code, 504)
 
+    def test_operators_are_changed_by_the_mod_only_where_its_owner_allows(self):
+        change = lambda **body: self.http.post("/worlds/creative/ops", json=body, headers=self.user)
+        self.assertEqual(self.http.post("/worlds/creative/ops", json={"action": "list"}).status_code, 401)
+        self.report(modules=["backups", "commands"])  # the whitelist is allowed, operators are not
+        refused = change(action="add", player="Sam")
+        self.assertEqual((refused.status_code, '"ops" in the mod' in refused.json()["detail"]), (409, True))
+        self.report(modules=["backups", "ops"])
+        for bad in ({"action": "add"}, {"action": "add", "player": "Sam; stop"}, {"action": "on"}):
+            self.assertIn(change(**bad).status_code, (400, 422), bad)
+
+        def mod(expect, answer):
+            def run():
+                command = {}
+                while not command:
+                    time.sleep(0.05)
+                    command = next(iter(self.report(modules=["ops"]).json()["commands"]), {})
+                self.assertEqual(command["command"], expect)
+                self.report(modules=["ops"], events=[{"type": "result", "message": f"{command['id']}\n{answer}"}])
+            thread = threading.Thread(target=run)
+            thread.start()
+            return thread
+        for body, sent, said in ((dict(action="add", player="Sam"), "op Sam", "Made Sam a server operator"),
+                                 (dict(action="remove", player="Sam"), "deop Sam", "Made Sam no longer a server operator"),
+                                 (dict(action="list"), "ops", "Operators: Al")):
+            answering = mod(sent, said)
+            with mock.patch.object(mod_link, "notify"):
+                reply = change(**body)
+            answering.join(5)
+            self.assertEqual((reply.status_code, reply.json()), (200, {"message": said}))
+        answering = mod("op Sam", "This mod doesn't run that command")  # a mod from before 0.5.4
+        with mock.patch.object(mod_link, "notify"):
+            old = change(action="add", player="Sam")
+        answering.join(5)
+        self.assertEqual((old.status_code, "0.5.4" in old.json()["detail"]), (409, True))
+
     def test_a_backup_is_restored_at_the_next_start(self):
         s3 = FakeS3()
         backups._restores.clear()

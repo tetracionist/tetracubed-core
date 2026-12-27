@@ -355,6 +355,32 @@ def change_whitelist(name: str, change: WhitelistChange):
     return {"message": answer}
 
 
+class OpsChange(BaseModel):
+    action: Literal["add", "remove", "list"]
+    player: str = Field(default="", pattern=r"^[A-Za-z0-9_]{0,16}$")
+
+
+@app.post("/worlds/{name}/ops", dependencies=[LoggedIn])
+def change_ops(name: str, change: OpsChange):
+    """Who is an operator, changed by the mod on the running server. The server's
+    owner must have switched on "ops", which is separate from the whitelist."""
+    world = find_world(name)
+    if change.action != "list" and not change.player:
+        raise HTTPException(status_code=400, detail="Which player?")
+    command = {"add": f"op {change.player}", "remove": f"deop {change.player}", "list": "ops"}[change.action]
+    try:
+        answer = mod_link.ask(world.name, command, module="ops")
+    except mod_link.NotConnected as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except TimeoutError as e:
+        raise HTTPException(status_code=504, detail=str(e))
+    if answer == "This mod doesn't run that command":
+        raise HTTPException(status_code=409, detail=f"{name} needs Tetracubed Core 0.5.4 or newer for this")
+    if change.action != "list":
+        logger.info(f"{name}: {command}: {answer}")  # always logged: an operator can do anything on that server
+    return {"message": answer}
+
+
 class Setting(BaseModel):
     setting: str = Field(max_length=40)
     value: int

@@ -21,6 +21,7 @@ public class TetracubedCore implements DedicatedServerModInitializer {
             "backups", Backups::register,
             "sharing", Sharing::register,
             "commands", Remote::register,
+            "ops", Remote::register,
             "updates", Updates::register);
 
     @Override
