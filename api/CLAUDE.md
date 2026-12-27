@@ -16,6 +16,7 @@ uv run uvicorn main:app --reload           # run the API locally
 uv run python -m unittest discover tests   # tests (no AWS or Pulumi login needed)
 uv run python provision.py start sandbox   # start/stop a world without the API
 uv run python provision.py base            # apply changes to the shared base stack
+uv run python provision.py bucket          # adopt the worlds' bucket: keep versions, clear old ones
 ```
 
 Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from the ESC environment `tetracubed-api/dev`. You must be logged into Pulumi; AWS credentials are supplied by ESC.
@@ -42,7 +43,7 @@ Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings a
 
 **Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Only one runs at a time, because the server is small; the rest wait their turn. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
 
-**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. The project used to be called `tetracubed-api`: `open_stack` and `existing_stack` move a stack over from it the first time it's needed, keeping everything in it, so always reach stacks through those two. ESC settings are read under either project's name (`config.Esc`). `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
+**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `worlds-bucket` adopts the bucket worlds are saved to, which was made by hand: it imports it, refuses to delete it, leaves it behind if removed from the code, and manages only its versioning and lifecycle rule. It's applied by hand with `provision.py bucket`, so a failure there can't stop a world starting. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. The project used to be called `tetracubed-api`: `open_stack` and `existing_stack` move a stack over from it the first time it's needed, keeping everything in it, so always reach stacks through those two. ESC settings are read under either project's name (`config.Esc`). `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
 
 ### Lifecycle
 

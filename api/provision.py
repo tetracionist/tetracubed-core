@@ -70,6 +70,17 @@ def base_program():
     ).apply(lambda _: True))
 
 
+def worlds_bucket_program():
+    from config.config import Esc
+    from infrastructure.storage.worlds_bucket import worlds_bucket
+
+    # Adopting a bucket needs its name as plain text, not as a secret still to be opened.
+    name = os.getenv("S3_BUCKET_NAME") or Esc().get("s3_bucket_name")
+    if not name:
+        raise RuntimeError("Set s3_bucket_name in ESC first")
+    worlds_bucket(name)
+
+
 def world_program(world: World, base: dict):
     """up: load world -> start server -> DNS. destroy runs the same in reverse:
     stop server -> save world -> delete storage. The depends_on chain is what
@@ -310,7 +321,7 @@ def stop(world: World) -> dict:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["start", "pause", "stop", "base", "backups"])
+    parser.add_argument("action", choices=["start", "pause", "stop", "base", "backups", "bucket"])
     parser.add_argument("world", nargs="?", default=DEFAULT_WORLD)
     parser.add_argument("--result", type=Path)
     args = parser.parse_args()
@@ -324,6 +335,11 @@ def main():
 
             open_stack("backups", backups_program).up(on_output=print)
             result = {"message": "Backup bucket ready"}
+        elif args.action == "bucket":
+            # Its own stack, and only ever run by hand: if adopting the bucket fails,
+            # nothing that starts or stops a world depends on it.
+            open_stack("worlds-bucket", worlds_bucket_program).up(on_output=print)
+            result = {"message": "The worlds' bucket is adopted, with versions kept for 30 days"}
         else:
             world = load_worlds()[args.world]
             if world.external:
