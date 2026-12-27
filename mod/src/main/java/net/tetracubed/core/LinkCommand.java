@@ -1,6 +1,7 @@
 package net.tetracubed.core;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -17,9 +18,9 @@ final class LinkCommand {
     static void register(CommandDispatcher<CommandSourceStack> dispatcher, ApiLink link) {
         dispatcher.register(Commands.literal("tetracubed")
                 .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_ADMIN)))
-                .then(Commands.literal("link").then(Commands.argument("code", StringArgumentType.greedyString())
+                .then(Commands.literal("link").then(Commands.argument("code", restOfLine())
                         .executes(context -> {
-                            Config config = link.config().withCode(StringArgumentType.getString(context, "code"));
+                            Config config = link.config().withCode(context.getArgument("code", String.class));
                             if (!config.isConnected()) {
                                 context.getSource().sendFailure(Component.literal(
                                         "That isn't a whole code. It's one line with two slashes in it."));
@@ -34,6 +35,20 @@ final class LinkCommand {
                     report(context.getSource(), link, "");
                     return 1;
                 })));
+    }
+
+    /**
+     * Everything typed after "link". From Minecraft 26.4 a command's arguments must be
+     * Minecraft's own kind, which older versions don't have, so look for it by name.
+     */
+    @SuppressWarnings("unchecked")
+    private static ArgumentType<String> restOfLine() {
+        try {
+            return (ArgumentType<String>) Class.forName("net.minecraft.commands.arguments.StringArgument")
+                    .getMethod("greedyString").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            return StringArgumentType.greedyString();
+        }
     }
 
     /** Try the link now and tell whoever asked. Only they see the answer. */
