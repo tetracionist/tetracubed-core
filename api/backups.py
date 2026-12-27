@@ -23,6 +23,7 @@ import re
 import sys
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -357,10 +358,58 @@ def finish(world: World) -> str:
             _tidy(world, upload["kind"], stored)
         except Exception as e:  # the backup itself is safe
             logger.warning(f"{world.name}: couldn't remove old backups ({type(e).__name__})")
+    # Not part of the backup, so it's done afterwards and can't hold the server up.
+    threading.Thread(target=mirror, args=(world, upload["files"]), daemon=True).start()
     size = sum(size for _, size in upload["files"].values())
     sent = sum(upload["missing"].values())
     logger.info(f"{world.name}: {upload['kind']} copy saved ({size / 1e6:,.0f} MB, {sent / 1e6:,.0f} MB of it new)")
     return name
+
+
+# --- A copy to look at ----------------------------------------------------------
+# Backups are stored by fingerprint, which is what makes them small and quick but
+# unreadable in the S3 console. So the newest one is also laid out under
+# <world>/latest/ with its real file names. S3 copies the files itself, and only
+# the ones that changed, so nothing is uploaded twice. Restores never read it.
+
+_mirroring: set[str] = set()
+COPY_LIMIT = 5 * 1024**3  # the most S3 copies in one request
+
+
+def mirror(world: World, files: dict[str, list]) -> None:
+    name = folder(world)
+    if name in _mirroring:
+        return  # the next backup will catch up
+    _mirroring.add(name)
+    try:
+        s3, bucket = _s3()
+        try:
+            before = json.loads(s3.get_object(Bucket=bucket, Key=f"{name}/latest.json")["Body"].read())
+        except Exception:
+            before = {}
+        there = _objects(f"{name}/latest/")
+        changed = [
+            path for path, entry in files.items()
+            if before.get(path) != list(entry) or f"{name}/latest/{path}" not in there
+        ]
+        skipped = [path for path in changed if files[path][1] > COPY_LIMIT]
+
+        def copy(path: str) -> None:
+            s3.copy_object(Bucket=bucket, Key=f"{name}/latest/{path}",
+                           CopySource={"Bucket": bucket, "Key": f"{name}/files/{files[path][0]}"})
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(copy, [path for path in changed if path not in skipped]))
+        gone = [key for key in there if key.removeprefix(f"{name}/latest/") not in files]
+        for start in range(0, len(gone), 1000):
+            s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key} for key in gone[start:start + 1000]]})
+        kept = {path: list(entry) for path, entry in files.items() if path not in skipped}
+        s3.put_object(Bucket=bucket, Key=f"{name}/latest.json", Body=json.dumps(kept).encode())
+        if skipped:
+            logger.warning(f"{world.name}: {len(skipped)} files are too big to show under latest/. They're still backed up")
+    except Exception as e:  # only a convenience: the backup itself is already safe
+        logger.warning(f"{world.name}: couldn't update the copy under latest/ ({type(e).__name__})")
+    finally:
+        _mirroring.discard(name)
 
 
 def _tidy(world: World, kind: str, stored: dict[str, dict]) -> None:

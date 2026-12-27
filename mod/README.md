@@ -11,6 +11,7 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `backups` | Uploads the world's changed files to S3 when the API asks |
 | `sharing` | Lets the world be hosted on ECS while this server is off. Off unless you turn it on |
 | `commands` | Lets the API change this server's whitelist, and nothing else. Off unless you turn it on |
+| `ops` | Lets the API make a player an operator, or stop them being one. Off unless you turn it on |
 | `restore` | Lets a backup be restored from Discord. Off unless you turn it on |
 | `updates` | Downloads newer versions of this mod. On unless you turn it off |
 
@@ -88,7 +89,7 @@ It only downloads from this project's GitHub releases, and only keeps a file tha
 
 ## What other people can do to this server
 
-`sharing`, `commands` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads, apart from `updates`, which replaces this mod with a newer version of itself. Worlds the API hosts itself have `commands` and `restore` turned on for them.
+`sharing`, `commands`, `ops` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads, apart from `updates`, which replaces this mod with a newer version of itself. Worlds the API hosts itself have `commands`, `ops` and `restore` turned on for them.
 
 ## Settings
 

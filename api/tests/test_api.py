@@ -52,8 +52,8 @@ def worlds_from(data: dict) -> dict[str, World]:
 
 
 class WorldsTest(unittest.TestCase):
-    def test_repo_file_is_valid_and_default_keeps_its_current_folder(self):
-        self.assertEqual(load_worlds()["tetracubed"].s3_prefix, "/")
+    def test_repo_file_is_valid_and_every_world_has_its_own_folder(self):
+        self.assertEqual(load_worlds()["tetracubed"].s3_prefix, "/worlds/tetracubed/")
 
     def test_each_world_gets_its_own_folder(self):
         self.assertEqual(worlds_from({"a": {}})["a"].s3_prefix, "/worlds/a/")
@@ -328,13 +328,16 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(self.done, [])
 
 
+REAL_MIRROR = backups.mirror  # tests replace it, except the one about it
+
+
 class FakeS3:
     """Just enough S3 for backups.py. objects maps key -> (time, contents)."""
 
     exceptions = mock.Mock(NoSuchKey=KeyError)
 
     def __init__(self):
-        self.objects, self.links = {}, []
+        self.objects, self.links, self.copies = {}, [], []
 
     def get_paginator(self, _):
         return mock.Mock(paginate=lambda Bucket, Prefix: [{"Contents": [
@@ -359,6 +362,10 @@ class FakeS3:
         for item in Delete["Objects"]:
             del self.objects[item["Key"]]
 
+    def copy_object(self, Key, CopySource, **_):
+        self.copies.append(Key)
+        self.objects[Key] = (datetime.now(timezone.utc), self.objects[CopySource["Key"]][1])
+
 
 def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
@@ -372,6 +379,7 @@ class BackupsTest(unittest.TestCase):
         self.s3 = FakeS3()
         self.enterContext(mock.patch.object(backups, "_s3", return_value=(self.s3, "bucket")))
         self.enterContext(mock.patch.object(mod_link, "notify"))
+        self.enterContext(mock.patch.object(backups, "mirror"))  # has a test of its own
         self.world = World(name="friend", external=True, backup_hours=24)
 
     def back_up(self, files, days_ago=0, kind=None, upload=True, world=None):
@@ -467,6 +475,30 @@ class BackupsTest(unittest.TestCase):
         self.assertEqual(signed, "content-length%3Bhost%3Bx-amz-checksum-sha256")  # exactly what the mod sends
         get = client.generate_presigned_url("get_object", ExpiresIn=60, Params={"Bucket": "tetracubed-backups-abc", "Key": "k"})
         self.assertTrue(get.startswith("https://tetracubed-backups-abc.s3.eu-west-2.amazonaws.com/k?"))
+
+    def test_the_newest_backup_is_also_laid_out_under_its_real_file_names(self):
+        mirror = REAL_MIRROR
+        latest = lambda: {key.removeprefix("friend/latest/"): body.decode() for key, (_, body) in self.s3.objects.items()
+                          if key.startswith("friend/latest/")}
+        first = {"world/level.dat": "a", "world/region/r.0.0.mca": "b", "ops.json": "[]", "mods/friend mod.jar": "jar"}
+        backups.state(self.world).jars = ["friend mod.jar"]
+        self.back_up(first, kind="daily")
+        mirror(self.world, {path: [sha(text), len(text)] for path, text in first.items()})
+        self.assertEqual(latest(), first)
+        self.assertEqual(len(self.s3.copies), 4)
+
+        second = {"world/level.dat": "a2", "world/region/r.0.0.mca": "b", "ops.json": "[]", "world/new.dat": "n"}
+        self.back_up(second, kind="weekly")
+        del self.s3.objects["friend/latest/ops.json"]          # someone tidied it away by hand
+        self.s3.copies.clear()
+        mirror(self.world, {path: [sha(text), len(text)] for path, text in second.items()})
+        self.assertEqual(latest(), second)                      # changed, new and missing are copied; the removed mod is gone
+        self.assertEqual(sorted(self.s3.copies), ["friend/latest/ops.json", "friend/latest/world/level.dat", "friend/latest/world/new.dat"])
+        # It never gets in the way of the backups themselves
+        self.assertEqual({b["name"] for b in backups.list_backups(self.world)}, {"daily-0.json", "weekly-0.json"})
+        self.assertEqual(backups.files_in(self.world, "daily-0.json")["world/level.dat"], [sha("a"), 1])
+        with mock.patch.object(self.s3, "copy_object", side_effect=RuntimeError):
+            mirror(self.world, {"world/level.dat": [sha("a"), 1]})   # a failure is only logged
 
     def test_reports_never_wait_while_storage_is_slow(self):
         """Creating the bucket takes minutes. Reports held up that long pile up until the API refuses everyone."""
@@ -1029,6 +1061,41 @@ class ApiTest(unittest.TestCase):
         with mock.patch.object(mod_link, "ask", side_effect=TimeoutError("creative didn't answer")):
             self.assertEqual(change(action="list").status_code, 504)
 
+    def test_operators_are_changed_by_the_mod_only_where_its_owner_allows(self):
+        change = lambda **body: self.http.post("/worlds/creative/ops", json=body, headers=self.user)
+        self.assertEqual(self.http.post("/worlds/creative/ops", json={"action": "list"}).status_code, 401)
+        self.report(modules=["backups", "commands"])  # the whitelist is allowed, operators are not
+        refused = change(action="add", player="Sam")
+        self.assertEqual((refused.status_code, '"ops" in the mod' in refused.json()["detail"]), (409, True))
+        self.report(modules=["backups", "ops"])
+        for bad in ({"action": "add"}, {"action": "add", "player": "Sam; stop"}, {"action": "on"}):
+            self.assertIn(change(**bad).status_code, (400, 422), bad)
+
+        def mod(expect, answer):
+            def run():
+                command = {}
+                while not command:
+                    time.sleep(0.05)
+                    command = next(iter(self.report(modules=["ops"]).json()["commands"]), {})
+                self.assertEqual(command["command"], expect)
+                self.report(modules=["ops"], events=[{"type": "result", "message": f"{command['id']}\n{answer}"}])
+            thread = threading.Thread(target=run)
+            thread.start()
+            return thread
+        for body, sent, said in ((dict(action="add", player="Sam"), "op Sam", "Made Sam a server operator"),
+                                 (dict(action="remove", player="Sam"), "deop Sam", "Made Sam no longer a server operator"),
+                                 (dict(action="list"), "ops", "Operators: Al")):
+            answering = mod(sent, said)
+            with mock.patch.object(mod_link, "notify"):
+                reply = change(**body)
+            answering.join(5)
+            self.assertEqual((reply.status_code, reply.json()), (200, {"message": said}))
+        answering = mod("op Sam", "This mod doesn't run that command")  # a mod from before 0.5.4
+        with mock.patch.object(mod_link, "notify"):
+            old = change(action="add", player="Sam")
+        answering.join(5)
+        self.assertEqual((old.status_code, "0.5.4" in old.json()["detail"]), (409, True))
+
     def test_a_backup_is_restored_at_the_next_start(self):
         s3 = FakeS3()
         backups._restores.clear()
@@ -1160,6 +1227,27 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((self.worlds["creative"].cpu, self.worlds["creative"].linked), (2048, False))  # as the file has it
         self.assertEqual(self.http.post("/worlds", json={"name": "friend"}, headers=self.user).status_code, 201)
         self.assertEqual(set(load_worlds(path)), {"tetracubed", "creative", "friend"})
+
+    def test_a_world_on_aws_can_be_added_to_run_a_self_hosted_servers_world(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE", "REMOVED_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / f"{file}.json"))
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        self.enterContext(mock.patch.object(mod_server, "mod_code", return_value="code"))
+        add = lambda **body: self.http.post("/worlds", json=body, headers=self.user)
+        self.assertEqual(add(name="sams").status_code, 201)
+        for bad in (dict(name="a", shares="sams"),                                   # not on AWS
+                    dict(name="a", hosted=True, size="small", shares="creative"),    # not hosted elsewhere
+                    dict(name="a", hosted=True, size="small", shares="nope")):
+            self.assertEqual(add(**bad).status_code, 400, bad)
+        made = add(name="sams-ecs", hosted=True, size="small", minecraft_version="26.2", shares="sams")
+        self.assertEqual((made.status_code, made.json()["shares"]), (201, "sams"))
+        self.assertIn("already runs", add(name="sams-two", hosted=True, size="small", shares="sams").json()["detail"])
+        self.assertEqual((self.world("sams-ecs")["shares"], self.world("sams")["shared_by"]), ("sams", "sams-ecs"))
+        self.assertEqual(backups.folder(self.worlds["sams-ecs"]), "sams")           # they keep their files together
+        again = load_worlds(main.worlds.WORLDS_FILE)                                # and after a restart
+        self.assertEqual((again["sams-ecs"].shares, again["sams-ecs"].external), ("sams", False))
+        self.assertIn("sams-ecs runs this world", self.http.delete("/worlds/sams", headers=self.user).json()["detail"])
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

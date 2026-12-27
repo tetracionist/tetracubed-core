@@ -26,6 +26,8 @@ HERE = Path(__file__).parent
 MOD_VERSION = next(line.split("=")[1].strip() for line in open(HERE / "gradle.properties") if line.startswith("mod_version"))
 LOADER = next(line.split("=")[1].strip() for line in open(HERE / "gradle.properties") if line.startswith("loader_version"))
 
+# What this server's owner has allowed. Set SMOKE_ENABLE=commands to check that operators stay off.
+ENABLE = os.environ.get("SMOKE_ENABLE", "commands,ops")
 seen = {}            # what the mod has done so far
 commands = []        # what to tell it next
 answers = {}    # id -> what the server said when the mod ran a command for us
@@ -157,7 +159,7 @@ def main():
                 [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M",
                  f"-Dtetracubed.updates.from=http://127.0.0.1:{storage_port}/", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
-                env={**os.environ, "TETRACUBED_ENABLE": "commands"})
+                env={**os.environ, "TETRACUBED_ENABLE": ENABLE})
 
         def wait_for(name, seconds):
             deadline = time.monotonic() + seconds
@@ -242,17 +244,27 @@ def main():
             print(f"  ok: second backup survived a dropped connection, and sent {len(seen['changed'])} of {first} files")
             commands.append({"type": "run", "id": "a", "command": "whitelist list"})
             commands.append({"type": "run", "id": "b", "command": "op Notch"})
+            commands.append({"type": "run", "id": "c", "command": "ops"})
+            commands.append({"type": "run", "id": "d", "command": "stop"})
             wait_for("result", 30)
-            for _ in range(150):  # each answer is sent as soon as its command has run
-                if len(answers) == 2:
+            for _ in range(300):  # each answer is sent as soon as its command has run
+                if len(answers) == 4:
                     break
                 time.sleep(0.2)
-            assert "whitelist" in answers["a"].lower() and answers["b"] == "This mod doesn't run that command", answers
+            refused = "This mod doesn't run that command"
+            assert "whitelist" in answers["a"].lower() and answers["d"] == refused, answers
             print(f"  ok: whitelist command answered: {answers['a']}")
+            if "ops" in ENABLE:  # the server ran it, whatever it made of that name
+                assert answers["b"] != refused and (answers["c"].startswith("Operators:") or answers["c"] == "There are no operators"), answers
+                print(f"  ok: operator commands answered: {answers['b']} / {answers['c']}")
+            else:                # operators are a separate thing to allow
+                assert answers["b"] == refused and answers["c"] == refused, answers
+                print("  ok: refused to change operators, which wasn't switched on")
             assert seen["status"]["mod_version"].startswith(MOD_VERSION), seen["status"]
             # Backups and updates are on unless turned off. Restore and sharing must be asked for; this test asked for commands.
             on = set(seen["status"]["modules"])
             assert {"backups", "updates", "commands"} <= on and not {"restore", "sharing"} & on, on
+            assert ("ops" in on) == ("ops" in ENABLE), on
             # The API goes away for over a minute: the console says so once, then once more when it's back
             seen["offline"] = True
             for _ in range(90):

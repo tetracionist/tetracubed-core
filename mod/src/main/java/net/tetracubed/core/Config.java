@@ -27,11 +27,11 @@ public record Config(String code, Map<String, Boolean> modules) {
      * These let someone else change this server or its world, so its owner has to
      * ask for them. The API turns them on for the worlds it hosts itself.
      */
-    private static final Set<String> OPT_IN = Set.of("sharing", "commands", "restore");
+    private static final Set<String> OPT_IN = Set.of("sharing", "commands", "ops", "restore");
     private static final Set<String> TURNED_ON_BY_API = Set.of(
             Objects.requireNonNullElse(System.getenv("TETRACUBED_ENABLE"), "").split(","));
     private static final List<String> ALL = List.of(
-            "status", "announcements", "sessions", "safe_stop", "backups", "sharing", "commands", "restore", "updates");
+            "status", "announcements", "sessions", "safe_stop", "backups", "sharing", "commands", "ops", "restore", "updates");
 
     public boolean isOn(String module) {
         if (!OPT_IN.contains(module)) return modules.getOrDefault(module, true);
@@ -80,7 +80,7 @@ public record Config(String code, Map<String, Boolean> modules) {
     public static Config load() {
         Path path = FILE;
         Config file = new Config("", new TreeMap<>(Map.of(
-                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", false, "restore", false, "updates", true)));
+                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", false, "ops", false, "restore", false, "updates", true)));
         try {
             if (Files.exists(path)) {
                 Config read = GSON.fromJson(Files.readString(path), Config.class);
