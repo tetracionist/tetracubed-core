@@ -524,6 +524,27 @@ class OneAtATimeTest(unittest.TestCase):
         self.assertEqual(most, [1, 1, 1])
 
 
+class OperationLogTest(unittest.TestCase):
+    def test_says_what_happened_to_a_world(self):
+        world = World(name="creative")
+        results = {"start": {}, "pause": {"message": "creative paused successfully"},
+                   "stop": {"message": "creative isn't running"}}
+        said = []
+        with mock.patch.object(operations.logger, "info", side_effect=said.append), \
+                mock.patch.object(operations.logger, "error", side_effect=said.append), \
+                mock.patch.object(operations, "provision", side_effect=lambda action, _: results[action]):
+            for action in ("start", "pause", "stop"):
+                operations._run(world, operations.Operation(action))
+            results["pause"] = {"error": "AWS said no"}
+            operations._run(world, operations.Operation("pause"))
+        self.assertEqual(said, [
+            "⏳ creative is starting", "▶️ creative has started",
+            "⏳ creative is pausing", "⏸️ creative is paused, and its world is saved",
+            "⏳ creative is stopping", "creative was already off, so there was nothing to stop",
+            "⏳ creative is pausing", "creative: pause failed: AWS said no",
+        ])
+
+
 class ApiTest(unittest.TestCase):
     def setUp(self):
         for state in (operations._latest, mod_link._reports, mod_link._commands):

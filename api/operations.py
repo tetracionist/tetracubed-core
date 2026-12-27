@@ -28,6 +28,14 @@ class Operation:
         return self.result.get("error")
 
 
+# For the log, which the bot copies to Discord.
+DOING = {"start": "starting", "pause": "pausing", "stop": "stopping"}
+DONE = {
+    "start": "▶️ {} has started",
+    "pause": "⏸️ {} is paused, and its world is saved",
+    "stop": "⏹️ {} is stopped, and its world is saved",
+}
+
 _latest: dict[str, Operation] = {}
 _lock = threading.Lock()
 _pulumi = threading.Lock()  # one Pulumi job at a time: it's heavy, and the server is small
@@ -51,7 +59,7 @@ def submit(world: World, action: str) -> Operation:
 
 
 def _run(world: World, operation: Operation) -> None:
-    logger.info(f"{world.name}: {operation.action} began")
+    logger.info(f"⏳ {world.name} is {DOING[operation.action]}")
     try:
         if operation.action in ("pause", "stop"):
             mod_link.prepare_stop(world.name, shared=bool(world.shares))
@@ -62,8 +70,10 @@ def _run(world: World, operation: Operation) -> None:
         operation.done.set()
     if operation.error:
         logger.error(f"{world.name}: {operation.action} failed: {operation.error[-800:]}")
+    elif operation.action != "start" and "isn't running" in operation.result.get("message", ""):
+        logger.info(f"{world.name} was already off, so there was nothing to {operation.action}")
     else:
-        logger.info(f"{world.name}: {operation.action} finished")
+        logger.info(DONE[operation.action].format(world.name))
 
 
 def provision(action: str, *args: str) -> dict:
