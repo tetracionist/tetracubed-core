@@ -162,13 +162,17 @@ def bring_over(name: str) -> None:
         new = auto.select_stack(stack_name=name, project_name=PROJECT, program=lambda: None, work_dir=WORK_DIR)
     except auto.StackNotFoundError:
         new = None
+    # A resource's URN names its project. Pulumi Cloud can answer the old name with
+    # the stack that was moved, and then these are the new project's own resources,
+    # not something left behind.
+    left = [urn for urn in resource_urns(old) if f"::{OLD_PROJECT}::" in urn]
+    if not left:
+        _brought_over.add(name)  # nothing there, or it's the stack that already moved
+        return
     if new:
-        if resource_urns(new) and resource_urns(old):
+        if resource_urns(new):
             raise RuntimeError(f"The stack {name} holds resources under both {OLD_PROJECT} and {PROJECT}. "
                                "Sort that out in Pulumi before changing anything")
-        if resource_urns(new) or not resource_urns(old):
-            _brought_over.add(name)  # already in use here; what's left behind is empty
-            return
         new.workspace.remove_stack(name)  # an empty one, made before the old was found
     full = old.workspace.pulumi_command.run(
         ["stack", "--show-name", "--fully-qualify-stack-names", "--stack", name], old.workspace.work_dir, {},
