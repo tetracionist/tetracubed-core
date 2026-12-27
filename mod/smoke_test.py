@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -41,6 +42,11 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
                 seen[event["type"]] = event["message"]
             reply = {"commands": commands[:]}
             commands.clear()
+        elif self.path == "/mod/backup/begin" and uploaded and "dropped" not in seen:
+            seen["dropped"] = True  # a lost connection: the mod should try once more
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
         elif self.path == "/mod/backup/begin":
             listed.update(body["files"])
             if not uploaded:   # the first backup: everything is new
@@ -152,7 +158,8 @@ def main():
             commands.append({"type": "backup", "upload_mbps": 1000})
             wait_for("second backup", 60)
             assert 0 < len(seen["changed"]) < first / 2, f"{len(seen['changed'])} of {first} files were sent again"
-            print(f"  ok: second backup sent {len(seen['changed'])} of {first} files")
+            assert "dropped" in seen
+            print(f"  ok: second backup survived a dropped connection, and sent {len(seen['changed'])} of {first} files")
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
             server.stdin.write("stop\n")

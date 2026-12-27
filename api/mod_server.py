@@ -73,6 +73,9 @@ def start(app: FastAPI) -> uvicorn.Server | None:
         server = uvicorn.Server(uvicorn.Config(
             SmallBodies(app), host="0.0.0.0", port=int(address.rpartition(":")[2]), log_level="warning",
             ssl_certfile=certificate(), limit_concurrency=30, lifespan="off",
+            # Longer than the 30 seconds a mod keeps an idle connection, so it's always the
+            # mod that closes it. Otherwise a request can be sent just as we hang up.
+            timeout_keep_alive=65,
         ))
     except Exception as e:  # the rest of the API must still start
         logger.error(f"Mods can't connect. PUBLIC_ADDRESS must look like 1.2.3.4:8443 ({type(e).__name__}: {e})")
