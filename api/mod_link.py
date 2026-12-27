@@ -17,6 +17,7 @@ import requests
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import mods as server_mods
 import updates
 from worlds import World
 
@@ -43,6 +44,7 @@ class Report(BaseModel):
     mod_version: str = Field(default="", max_length=32)  # sent from 0.5.0, which also reports clean stops
     modules: list[str] = Field(default=[], max_length=20)  # what's switched on in the mod's settings, from 0.5.0
     events: list[Event] = Field(default=[], max_length=200)
+    mods: list[server_mods.Mod] | None = Field(default=None, max_length=500)  # sent once per server start, from 0.5.2
 
 
 class NotConnected(Exception):
@@ -161,6 +163,8 @@ def receive(world: World, report: Report) -> list[dict]:
             if asked in _asked:
                 _asked[asked][1].append(answer)
                 _asked[asked][0].set()
+    if report.mods is not None:
+        server_mods.reported(world.name, report.mods)
     _check_health(world.name, report, time.monotonic())
     for event in report.events:
         if event.type == "updated":
@@ -246,6 +250,7 @@ def forget(name: str) -> None:
         SEEN_FILE.write_text(json.dumps(seen))
     for state in (_reports, _commands, _health, _allowed):
         state.pop(name, None)
+    server_mods.forget(name)
 
 
 def queue(name: str, command: dict) -> None:

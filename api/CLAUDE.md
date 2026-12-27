@@ -36,6 +36,7 @@ Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings a
 | `usage.py` | How long each hosted world has been on this month, and an estimate of the cost |
 | `updates.py` | Tells mods on other people's servers when a newer version is out |
 | `logs.py` | Recent log lines, for the bot to copy to a private Discord channel |
+| `mods.py` | What mods each server has, and which of them exist nowhere else |
 | `backups.py` | S3 backups for servers hosted elsewhere, synced by the mod |
 | `infrastructure/` | Pulumi components and dynamic providers |
 
@@ -114,6 +115,7 @@ The mod never writes problems to its server's console. It sends them as `problem
 ### Backups
 
 Set `backup_hours` on a world to turn them on. The API asks the mod for a backup when one is due and someone has played. Each file is stored once in S3 under the SHA-256 of its contents, and a backup is a JSON list of the files it holds, so only changed files are uploaded. The API issues a presigned link per file, so other people's servers never hold AWS keys. Rules worth keeping:
+- A server's mod reports its mods once per start (`mods.py`, kept in `~/.config/tetracubed/mods.json`). Each jar is looked up on Modrinth by hash, and only one Modrinth doesn't have is asked for in the next backup, as `mods/<file>`. `backups.world_files` leaves those out of everything handed to a mod: a jar from a backup must never be installed on someone's server by the API.
 - An upload is accepted only if the API asked for it, so a leaked mod token can't push out good backups.
 - Stored files are never overwritten: a link is only issued for contents S3 doesn't have, and S3 checks the contents against the hash.
 - A backup is recorded only after every file it lists is in S3.

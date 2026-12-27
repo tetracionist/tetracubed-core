@@ -149,6 +149,7 @@ final class Sharing {
             Map<String, Path> downloads = new LinkedHashMap<>(); // hash -> where to put it
             List<Path[]> duplicates = new ArrayList<>();         // {downloaded file, another file with the same contents}
             for (String name : wanted.keySet()) {
+                if (name.startsWith("mods/")) continue; // a backup may hold mods. They're never installed from one
                 String hash = wanted.getAsJsonArray(name).get(0).getAsString();
                 Path file = fresh.resolve(name).normalize();
                 if (!file.startsWith(fresh)) throw new IOException("unsafe path in the world: " + name);

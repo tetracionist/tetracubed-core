@@ -29,6 +29,7 @@ import logs
 import main
 import mod_link
 import mod_server
+import mods
 import operations
 import players
 import provision
@@ -367,6 +368,56 @@ class BackupsTest(unittest.TestCase):
         self.assertEqual(links, {sha("a2"): f"get_object:friend/files/{sha('a2')}"})
         with self.assertRaises(backups.BackupError):
             backups.download_links(self.world, "weekly-0.json", [sha("a")])  # not in that backup
+
+    def test_a_mod_found_nowhere_else_is_backed_up_but_never_installed(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(mods, "FILE", folder / "mods.json"))
+        self.enterContext(mock.patch.object(mods, "_known", {}))
+        self.enterContext(mock.patch.object(mods, "_loaded", True))
+        self.enterContext(mock.patch.object(mods, "threading", mock.Mock(Thread=lambda target, args, daemon: mock.Mock(start=lambda: target(*args)))))
+        jar = lambda id, file, sha1: mods.Mod(id=id, name=id.title(), version="1.0", file=file, sha1=sha1 * 40)
+        listed = [jar("lithium", "lithium.jar", "a"), jar("friendmod", "friend mod.jar", "b"),
+                  jar("tetracubed-core", "tetracubed-core-0.5.2+26.2.jar", "c")]
+
+        # Modrinth can't be reached: nothing is assumed to be custom
+        with mock.patch.object(mods.requests, "post", side_effect=mods.requests.ConnectionError):
+            mods.reported("friend", listed)
+        self.assertEqual({mod["source"] for mod in mods.of("friend")}, {"unknown", "github"})
+        self.assertEqual(mods.to_back_up("friend"), [])
+
+        # It answers: it has lithium, and has never heard of the other two
+        answer = mock.Mock(json=lambda: {"a" * 40: {"project_id": "gvQqBUqZ", "id": "v1"}})
+        with mock.patch.object(mods.requests, "post", return_value=answer) as asked:
+            mods._known["friend"]["tried"] = 0
+            self.assertEqual(mods.to_back_up("friend"), ["friend mod.jar"])
+            self.assertEqual(asked.call_args.kwargs["json"], {"hashes": ["b" * 40, "a" * 40, "c" * 40], "algorithm": "sha1"})
+            mods.reported("friend", listed)                     # the server restarts with the same mods
+            self.assertEqual(asked.call_count, 1)               # so nothing new to ask
+        self.assertEqual({mod["name"]: mod["source"] for mod in mods.of("friend")},
+                         {"Friendmod": "custom", "Lithium": "modrinth", "Tetracubed-Core": "github"})
+        self.assertEqual(json.loads((folder / "mods.json").read_text())["friend"]["mods"][1]["modrinth"],
+                         {"project": "gvQqBUqZ", "version": "v1"})
+
+        # The next backup asks for that jar, and takes it
+        backups.state(self.world).asked = False
+        backups._ask(self.world, backups.state(self.world))
+        self.assertEqual(mod_link._commands["friend"][-1]["jars"], ["friend mod.jar"])
+        self.back_up({"world/level.dat": "a", "mods/friend mod.jar": "jar"}, kind="daily")
+        self.assertEqual(backups.files_in(self.world, "daily-0.json")["mods/friend mod.jar"], [sha("jar"), 3])
+        # A server installing that backup is never offered the jar
+        self.assertEqual(set(backups.world_files(self.world, "daily-0.json")), {"world/level.dat"})
+        with self.assertRaises(backups.BackupError):
+            backups.download_links(self.world, "daily-0.json", [sha("jar")])
+        for bad in ("mods/other.jar", "mods/sub/friend mod.jar", "config/friend mod.jar"):  # only the one asked for
+            backups.state(self.world).asked = True
+            with self.assertRaises(backups.BackupError, msg=bad):
+                backups.begin(self.world, {"world/level.dat": [sha("a"), 1], bad: [sha("jar"), 3]})
+        # And it's kept while a backup holds it
+        backups.state(self.world).jars = ["friend mod.jar"]
+        self.back_up({"world/level.dat": "b", "mods/friend mod.jar": "jar"}, kind="weekly")
+        self.assertIn(f"friend/files/{sha('jar')}", self.stored())
+        mods.forget("friend")
+        self.assertIsNone(mods.of("friend"))
 
     def test_old_backups_go_by_count_and_their_unused_files_with_them(self):
         other = World(name="friend-two", external=True, backup_hours=24)

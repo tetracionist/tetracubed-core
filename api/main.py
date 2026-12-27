@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 import backups
 import logs
 import mod_link
+import mods
 import mod_server
 import operations
 import players
@@ -191,7 +192,8 @@ def describe(world: World) -> dict:
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
-        "connected": mod_link.connected(world.name),  # when its mod first and last got through
+        "connected": mod_link.connected(world.name),
+        "mods": mods.count(world.name),  # how many, as its mod last reported. GET /worlds/<name>/mods lists them  # when its mod first and last got through
         "mod": {"version": report.mod_version, "newer": updates.available(report.mod_version)}
         if report and report.mod_version else None,
         "restore": backups.pending_restore(world, look_up=False),
@@ -354,6 +356,15 @@ class Setting(BaseModel):
     value: int
 
 
+@app.get("/worlds/{name}/mods", dependencies=[LoggedIn])
+def list_mods(name: str):
+    """The mods a server had when it last started, and where each can be downloaded."""
+    found = mods.of(find_world(name).name)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"{name}'s mod hasn't sent its list. That needs Tetracubed Core 0.5.2 or newer")
+    return {"mods": found}
+
+
 @app.put("/worlds/{name}/settings", dependencies=[LoggedIn])
 def change_setting(name: str, change: Setting):
     """Change one of worlds.CHANGEABLE. Takes effect at once, and is kept across deploys."""
@@ -454,7 +465,7 @@ def backup_finish(body: BackupFinish, world: ModWorld):
 @mod_app.post("/mod/world/files")
 def world_files(world: ModWorld):
     """The world a server has just been told to download: a shared one, or a backup being restored."""
-    return {"files": backups.files_in(world, backups.granted(world))}
+    return {"files": backups.world_files(world, backups.granted(world))}
 
 
 @mod_app.post("/mod/world/links")

@@ -31,6 +31,7 @@ import boto3
 from loguru import logger
 
 import mod_link
+import mods
 import operations
 import provision
 from worlds import World
@@ -54,6 +55,7 @@ class State:
     next_try: datetime = datetime.min.replace(tzinfo=timezone.utc)
     played: bool = True                 # anyone online since the last backup?
     asked: bool = False                 # is the mod allowed to start one?
+    jars: list = field(default_factory=list)  # the mods it was asked to include
     upload: dict | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -142,8 +144,14 @@ def files_in(world: World, name: str) -> dict[str, list]:
     return _files[key]
 
 
+def world_files(world: World, name: str) -> dict[str, list]:
+    """What a server may install from a backup: the world and player lists, never
+    the mods kept beside them. Those are only for a person to fetch by hand."""
+    return {path: entry for path, entry in files_in(world, name).items() if not path.startswith("mods/")}
+
+
 def download_links(world: World, name: str, hashes: list[str]) -> dict[str, str]:
-    held = {entry[0] for entry in files_in(world, name).values()}
+    held = {entry[0] for entry in world_files(world, name).values()}
     if not held.issuperset(hashes):
         raise BackupError("That file isn't in this backup")
     s3, bucket = _s3()
@@ -241,18 +249,21 @@ def request(world: World) -> None:
 
 def _ask(world: World, s: State) -> None:
     s.asked = True
-    mod_link.queue(world.name, {"type": "backup", "upload_mbps": world.backup_upload_mbps})
+    # Mods that exist nowhere else. Mods before 0.5.2 ignore this.
+    s.jars = mods.to_back_up(world.name)
+    mod_link.queue(world.name, {"type": "backup", "upload_mbps": world.backup_upload_mbps, "jars": s.jars})
 
 
 # --- Uploading (called by the mod) ------------------------------------------
 
-def _check(files: dict[str, list], world: World) -> None:
+def _check(files: dict[str, list], world: World, jars: list[str] = ()) -> None:
     if not 0 < len(files) <= MAX_FILES:
         raise BackupError(f"A backup holds between 1 and {MAX_FILES} files")
     for path, (sha, size) in files.items():
         parts = path.split("/")
         safe = len(path) <= 300 and "\\" not in path and all(part and part not in (".", "..") for part in parts)
-        if not safe or not (parts[0] == "world" and len(parts) > 1 or path in PLAYER_LISTS):
+        jar = len(parts) == 2 and parts[0] == "mods" and parts[1] in jars  # only the ones asked for
+        if not safe or not (parts[0] == "world" and len(parts) > 1 or path in PLAYER_LISTS or jar):
             raise BackupError(f"Not a world file: {path[:100]}")
         if not re.fullmatch(r"[0-9a-f]{64}", sha) or size < 0:
             raise BackupError(f"Bad details for {path[:100]}")
@@ -268,7 +279,7 @@ def begin(world: World, files: dict[str, list], shared: bool = False) -> dict:
         # Only when asked: a leaked token can't be used to push out good backups.
         if not s.asked and not shared:
             raise BackupError("No backup was requested")
-        _check(files, world)
+        _check(files, world, [] if shared else s.jars)
         stored = _objects(f"{folder(world)}/files/")
         missing = {
             sha: size for sha, size in files.values() if f"{folder(world)}/files/{sha}" not in stored

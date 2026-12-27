@@ -74,9 +74,11 @@ The mod stays quiet. Problems go to the API's log, not this server's console, an
 
 Turned on per world with `backup_hours` in the API's `worlds.json`. The mod saves the world and works out which files have changed since the last backup. It uploads only those, using short-lived links, so this server never has AWS keys. Uploads are limited to `backup_upload_mbps` so players don't lag. The first backup sends everything; after that it needs free disk space only for the files that changed.
 
+**Mods.** When the server starts, the mod tells the API which mods are in the `mods` folder: each one's name, version, file name and a fingerprint of the jar. The API looks them up on Modrinth. A jar that Modrinth doesn't have, such as one you wrote yourself, may exist nowhere else, so backups include a copy of it. Other jars aren't uploaded, and nothing from `config` is. A mod is never installed from a backup: the copy is only there for a person to fetch.
+
 **Included:** the world, whitelist, ops and player bans. **Not included:** mods, `config/` and `server.properties` (they can contain passwords), and Distant Horizons' cache.
 
-**To restore:** on a computer that's logged in to Pulumi, run `uv run python backups.py <world> <backup> <folder>` in `api/` (`GET /worlds/<world>/backups` lists them). Then stop the server, move the old `world` folder somewhere safe, copy the folder's contents into the server folder, and start again with the same mods and Minecraft version.
+**To restore:** on a computer that's logged in to Pulumi, run `uv run python backups.py <world> <backup> <folder>` in `api/` (`GET /worlds/<world>/backups` lists them). Then stop the server, move the old `world` folder somewhere safe, copy the folder's contents into the server folder (a `mods` folder in it holds any mods that were backed up), and start again with the same mods and Minecraft version.
 
 ## Updates
 

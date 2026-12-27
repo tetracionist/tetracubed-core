@@ -42,6 +42,8 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
         if self.path == "/mod/report":
             if "memory_max_mb" in body:
                 seen["status"] = body
+            if "mods" in body:
+                seen.setdefault("mod lists", []).append(body["mods"])
             for event in body["events"]:
                 seen[event["type"]] = event["message"]
                 if event["type"] == "result":
@@ -214,8 +216,22 @@ def main():
             first = len(uploaded)
             type_in("time set 1000")  # changes level.dat and little else
             time.sleep(1)
-            commands.append({"type": "backup", "upload_mbps": 1000})
+            # This time it's asked for a mod too, as it would be for one found nowhere else
+            commands.append({"type": "backup", "upload_mbps": 1000,
+                             "jars": ["fabric-api.jar", "../server.jar", "missing.jar", "../server.properties"]})
             wait_for("second backup", 60)
+            jar = folder / "mods/fabric-api.jar"
+            assert [path for path in listed if not path.startswith("world/") and "/" in path] == ["mods/fabric-api.jar"], \
+                [path for path in listed if not path.startswith("world/")]
+            assert listed["mods/fabric-api.jar"] == [hashlib.sha256(jar.read_bytes()).hexdigest(), jar.stat().st_size]
+            assert uploaded[listed["mods/fabric-api.jar"][0]] == jar.stat().st_size
+            # It said what mods it has, once: those in the mods folder, not the ones packed inside them
+            assert len(seen["mod lists"]) == 1, len(seen["mod lists"])
+            told = {mod["id"]: mod for mod in seen["mod lists"][0]}
+            assert set(told) == {"fabric-api", "tetracubed-core"}, sorted(told)
+            assert told["fabric-api"]["file"] == "fabric-api.jar" and told["fabric-api"]["version"] == FABRIC_API, told["fabric-api"]
+            assert told["fabric-api"]["sha1"] == hashlib.sha1(jar.read_bytes()).hexdigest()
+            print(f"  ok: listed its mods ({', '.join(mod['name'] + ' ' + mod['version'] for mod in told.values())}), and backed up the one asked for")
             assert 0 < len(seen["changed"]) < first / 2, f"{len(seen['changed'])} of {first} files were sent again"
             assert "dropped" in seen
             print(f"  ok: second backup survived a dropped connection, and sent {len(seen['changed'])} of {first} files")
