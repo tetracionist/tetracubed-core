@@ -202,8 +202,10 @@ final class Backups {
                         HttpRequest.newBuilder(URI.create(url))
                                 .timeout(Duration.ofMinutes(14))
                                 .header("x-amz-checksum-sha256", checksum) // storage refuses anything else
-                                .PUT(HttpRequest.BodyPublishers.fromPublisher(
-                                        HttpRequest.BodyPublishers.ofInputStream(() -> open(file, size, mbps)), size))
+                                // Worlds can hold empty files, and a stream can't have no length.
+                                .PUT(size == 0 ? HttpRequest.BodyPublishers.noBody()
+                                        : HttpRequest.BodyPublishers.fromPublisher(
+                                                HttpRequest.BodyPublishers.ofInputStream(() -> open(file, size, mbps)), size))
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() == 200) return;

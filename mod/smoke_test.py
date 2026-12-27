@@ -138,10 +138,12 @@ def main():
             wait_for("ready", 180)
             wait_for("status", 20)
             time.sleep(4)  # let it pause
+            (folder / "world/empty.txt").touch()  # worlds can hold empty files
             commands.append({"type": "backup", "upload_mbps": 1000})
             wait_for("backup", 60)
             assert "world/level.dat" in listed and any(f.endswith(".mca") for f in listed), list(listed)
             assert "world/session.lock" not in listed
+            assert listed["world/empty.txt"][1] == 0
             assert all(uploaded.get(sha) == size for sha, size in listed.values()), "not every file arrived"
             first = len(uploaded)
             server.stdin.write("time set 1000\n")  # changes level.dat and little else
