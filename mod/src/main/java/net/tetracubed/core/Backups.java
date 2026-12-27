@@ -52,16 +52,19 @@ final class Backups {
         link.onCommand("backup", (server, command) -> {
             if (stopping || !running.compareAndSet(false, true)) return;
             int mbps = command.get("upload_mbps").getAsInt();
-            Thread thread = new Thread(() -> run(server, link, mbps), "tetracubed-backup");
+            // Mods the API couldn't find to download anywhere, so this may be the only copy.
+            List<String> jars = new ArrayList<>();
+            if (command.has("jars")) command.getAsJsonArray("jars").forEach(jar -> jars.add(jar.getAsString()));
+            Thread thread = new Thread(() -> run(server, link, mbps, jars), "tetracubed-backup");
             thread.setDaemon(true);
             thread.setPriority(Thread.MIN_PRIORITY);
             thread.start();
         });
     }
 
-    private static void run(MinecraftServer server, ApiLink link, int mbps) {
+    private static void run(MinecraftServer server, ApiLink link, int mbps, List<String> jars) {
         try {
-            sync(server, link, mbps, Map.of("shared", false));
+            sync(server, link, mbps, Map.of("shared", false), jars);
         } catch (Exception e) {
             if (!stopping) link.problem("backup failed: " + e.getMessage());
         } finally {
@@ -76,7 +79,7 @@ final class Backups {
         try {
             Map<String, Object> shared = new HashMap<>(details);
             shared.put("shared", true);
-            return sync(server, link, FULL_SPEED, shared);
+            return sync(server, link, FULL_SPEED, shared, List.of());
         } finally {
             running.set(false);
         }
@@ -107,8 +110,8 @@ final class Backups {
 
     // --- Sync -------------------------------------------------------------------
 
-    private static JsonObject sync(MinecraftServer server, ApiLink link, int mbps, Map<String, Object> details)
-            throws Exception {
+    private static JsonObject sync(MinecraftServer server, ApiLink link, int mbps, Map<String, Object> details,
+            List<String> jars) throws Exception {
         Path root = server.getServerDirectory().toAbsolutePath().normalize();
         Path world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         Path copies = root.resolve("tetracubed-upload.tmp");
@@ -121,7 +124,9 @@ final class Backups {
             List<ServerLevel> paused = server.isRunning() ? pauseSaving(server) : List.of();
             try {
                 Map<String, Object> listed = new TreeMap<>();
-                for (Map.Entry<String, Path> file : files(root, world).entrySet()) {
+                Map<String, Path> wanted = files(root, world);
+                wanted.putAll(Mods.jars(jars));
+                for (Map.Entry<String, Path> file : wanted.entrySet()) {
                     checkStopping();
                     try {
                         Hashes.Entry entry = Hashes.of(file.getValue());

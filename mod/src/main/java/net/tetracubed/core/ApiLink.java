@@ -66,6 +66,7 @@ public class ApiLink {
         created = System.nanoTime();
         linked = false;
         warned = false;
+        sendMods = true;
     }
 
     Config config() {
@@ -150,14 +151,20 @@ public class ApiLink {
         });
     }
 
+    private volatile boolean sendMods = true;
+
     private void send(MinecraftServer server) {
         if (http == null) return; // not linked yet. Events wait until it is.
         List<Event> batch = new ArrayList<>(events);
         JsonObject body = gson.toJsonTree(status).getAsJsonObject();
         body.add("events", gson.toJsonTree(batch));
         body.add("modules", gson.toJsonTree(config.on()));
+        // Mods only change at a restart, so the API is told once it can be reached.
+        boolean withMods = sendMods;
+        if (withMods) body.add("mods", gson.toJsonTree(Mods.list()));
         try {
             JsonObject reply = post("/mod/report", body);
+            if (withMods) sendMods = false;
 
             // By identity: an equal event queued during the request must survive.
             events.removeIf(event -> batch.stream().anyMatch(sent -> sent == event));

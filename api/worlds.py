@@ -25,6 +25,7 @@ CHANGEABLE = {
 # Worlds added while running, such as from Discord: ones we host, and servers hosted elsewhere.
 LINKED_FILE = Path.home() / ".config/tetracubed/linked.json"
 MAX_LINKED = 20
+BACKUP_HOURS = 24  # how often a server hosted elsewhere is backed up, unless it's changed
 # Worlds from worlds.json that were removed while running. They come back if added again.
 REMOVED_FILE = Path.home() / ".config/tetracubed/removed.json"
 MAX_HOSTED = 5  # of those, how many may be on AWS: each one costs money while it's on
@@ -59,7 +60,9 @@ class World(BaseModel):
     pause_minutes: int = 15         # pause when empty this long; 0 turns it off
     keep_paused_days: int = 7       # then stop fully, which deletes its storage; 0 = never
     auto_stop_minutes: int | None = None  # stop when empty this long; needs the mod
-    backup_hours: int | None = None       # back up this often, if anyone has played
+    # Back up this often, if anyone has played. 0 = off. A server hosted elsewhere
+    # that doesn't say gets BACKUP_HOURS: its world is saved nowhere else.
+    backup_hours: int | None = None
     backup_max_gb: int = 20
     backup_upload_mbps: int = 10          # keeps an upload from lagging players
     token_version: int = 1          # bump to revoke the mod's token
@@ -99,6 +102,8 @@ def load_worlds(path: Path | None = None, removed: bool = False) -> dict[str, Wo
             if name in worlds and setting in CHANGEABLE:
                 setattr(worlds[name], setting, value)
     for world in worlds.values():
+        if world.external and world.backup_hours is None:
+            world.backup_hours = BACKUP_HOURS
         if world.shares and not (world.shares in worlds and worlds[world.shares].external):
             raise ValueError(f"{world.name} can only share an external world")
     return worlds
@@ -123,6 +128,8 @@ def _changes() -> dict[str, dict]:
 def _added(name: str, settings: dict) -> World:
     hosted = settings.get("hosted", False)
     kept = {key: value for key, value in settings.items() if key != "hosted"}
+    if not hosted:
+        kept.setdefault("backup_hours", BACKUP_HOURS)
     return World(name=name, external=not hosted, linked=True, s3_prefix=f"/worlds/{name}/", **kept)
 
 
