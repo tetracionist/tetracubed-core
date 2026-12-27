@@ -33,6 +33,7 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 | `mod_link.py` | Reports from, and commands to, the `tetracubed-core` mod |
 | `mod_server.py` | The public, encrypted port that mods connect to |
 | `sharing.py` | Hosting someone else's world here: who has it, and which copy is newest |
+| `usage.py` | How long each hosted world has been on this month, and an estimate of the cost |
 | `logs.py` | Recent log lines, for the bot to copy to a private Discord channel |
 | `backups.py` | S3 backups for servers hosted elsewhere, synced by the mod |
 | `infrastructure/` | Pulumi components and dynamic providers |
@@ -93,6 +94,14 @@ A world on ECS with `shares: <external world>` runs that world while it isn't op
 - If this API is offline, home opens its own copy after 30 seconds rather than refusing to start. If that copy turns out not to be the newest, it's never uploaded and is kept on that server when the newest is downloaded.
 - A record that can't be read is an error, never "nobody has it".
 - `POST /worlds/<name>/release` is the last resort when the holder can't upload: everyone goes back to the last upload.
+
+### Commands, restores and health
+
+- **Commands.** `mod_link.ask` has the mod run a server command and waits for the answer, which arrives as a `result` event. The mod only runs commands on its own short list (the whitelist), whatever is asked.
+- **Restores.** `PUT /worlds/<name>/restore` records a backup to restore in S3. The mod asks at every start, before the world opens, installs it, and keeps the world it replaced. For a shared world, home then holds the newest copy. A restore waits if ECS has the world open.
+- **Downloads.** A mod may only download the one backup it has been granted (`backups.grant`): a shared world it was just told to open, or a restore that has begun.
+- **Health.** Each report is checked for lag (over 50 ms a tick while someone is playing) and nearly full memory. A warning is logged once it has lasted 3 minutes, and once per episode. A server that stops reporting without a `stopped` event is logged as a possible crash; mods before 0.5.0 don't send that event, so theirs are never called crashes.
+- **Cost.** The watcher adds the time each hosted world is running to `~/.config/tetracubed/usage.json`. Prices are constants in `usage.py`. It's an estimate: ESC can change a world's size without this knowing.
 
 ### Logs
 
