@@ -599,8 +599,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.pulumi.call_count, 1)
 
     def test_external_server_never_gives_away_its_address(self):
-        self.assertEqual(self.world("friend")["state"], "unknown")  # no address set
+        self.assertEqual(self.world("friend")["state"], "stopped")  # known only through its mod
         self.worlds["friend"].address_env = "FRIEND_SERVER"
+        self.assertEqual(self.world("friend")["state"], "unknown")  # meant to have an address, but none is set
         with mock.patch.dict(os.environ, FRIEND_SERVER="203.0.113.9"):
             self.assertEqual(self.world("friend")["state"], "stopped")
             self.assertNotIn("203.0.113", json.dumps(self.world("friend")))
@@ -677,6 +678,34 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.world("friend")["backup_hours"], 6)
         again = worlds_from({"friend": {"external": True, "backup_hours": 24}, "other": {}})
         self.assertEqual((again["friend"].backup_hours, again["other"].backup_hours), (6, None))
+
+    def test_a_server_can_be_linked_and_unlinked_while_running(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / "new" / f"{file}.json"))
+        self.enterContext(mock.patch.object(mod_server, "mod_code", side_effect=lambda w: mod_link.mod_token(w)))
+        link = lambda name: self.http.post("/worlds", json={"name": name}, headers=self.user)
+        self.assertEqual(self.http.post("/worlds", json={"name": "sams"}).status_code, 401)
+        self.assertEqual(link("sams").status_code, 409)  # mods couldn't connect yet
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        for bad in ("Sams World", "../x", "creative", "x" * 21):
+            self.assertEqual(link(bad).status_code, 400)
+        token = link("sams").json()["code"]
+
+        self.assertEqual(self.world("sams")["state"], "stopped")
+        self.assertEqual(self.report("sams", token=token, players=["Sam"]).status_code, 200)
+        self.assertEqual((self.world("sams")["state"], self.world("sams")["players"]["names"]), ("running", ["Sam"]))
+        self.assertEqual(self.http.post("/worlds/sams/start", headers=self.user).status_code, 400)
+        self.assertIn("sams", worlds_from({"other": {}}))  # survives a restart
+        self.http.put("/worlds/sams/backup-hours", json={"hours": 6}, headers=self.user)
+
+        delete = lambda name: self.http.delete(f"/worlds/{name}", headers=self.user).status_code
+        self.assertEqual((delete("friend"), delete("nope")), (400, 404))  # only linked ones
+        self.assertEqual(delete("sams"), 200)
+        self.assertEqual(self.report("sams", token=token).status_code, 401)
+        self.assertNotIn("sams", worlds_from({"other": {}}))
+        self.assertNotEqual(link("sams").json()["code"], token)  # a new code each time
+        self.assertIsNone(self.worlds["sams"].backup_hours)
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

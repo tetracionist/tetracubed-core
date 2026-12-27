@@ -52,7 +52,7 @@ _lock = threading.Lock()  # one Pulumi question at a time; this runs on a small 
 
 def run(worlds: dict[str, World]) -> None:
     while True:
-        for world in worlds.values():
+        for world in list(worlds.values()):  # servers can be linked while this runs
             try:
                 if not world.external:
                     check(world, time.monotonic())

@@ -172,7 +172,9 @@ def describe(world: World) -> dict:
     elif world.external:
         address = os.getenv(world.address_env or "")
         playing = players.current(world, address)
-        state = "running" if playing else "stopped" if address else "unknown"
+        # Unknown only when it's meant to have an address and none is set. A linked
+        # server has none on purpose: it's known through its mod alone.
+        state = "running" if playing else "unknown" if world.address_env and not address else "stopped"
     else:
         known = watcher.refresh(world, time.monotonic()).status or known
         if known.address:
@@ -182,6 +184,7 @@ def describe(world: World) -> dict:
         "name": world.name,
         "state": state,
         "external": world.external,
+        "linked": world.linked,
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
@@ -194,7 +197,36 @@ def describe(world: World) -> dict:
 
 @app.get("/worlds", dependencies=[LoggedIn])
 def list_worlds():
-    return [describe(world) for world in WORLDS.values()]
+    return [describe(world) for world in list(WORLDS.values())]
+
+
+class NewWorld(BaseModel):
+    name: str = Field(max_length=40)
+
+
+@app.post("/worlds", status_code=201, dependencies=[LoggedIn])
+def link_world(new: NewWorld):
+    """Link a server hosted elsewhere. Returns the code to paste into its mod."""
+    if not os.getenv("PUBLIC_ADDRESS"):
+        raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
+    try:
+        world = worlds.link(WORLDS, new.name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"{world.name} was linked. It's online once its mod connects")
+    return {"name": world.name, "code": mod_server.mod_code(world)}
+
+
+@app.delete("/worlds/{name}", dependencies=[LoggedIn])
+def unlink_world(name: str):
+    find_world(name)
+    try:
+        worlds.unlink(WORLDS, name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    mod_link.forget(name)
+    logger.info(f"{name} was unlinked")
+    return {"message": f"{name} is unlinked, and its code no longer works"}
 
 
 @app.get("/worlds/{name}", dependencies=[LoggedIn])
