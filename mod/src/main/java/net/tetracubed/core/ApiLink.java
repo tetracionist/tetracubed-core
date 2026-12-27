@@ -50,6 +50,8 @@ public class ApiLink {
     private volatile String lastProblem;
     private boolean linked; // a report has got through at least once
     private boolean warned;
+    private long lastReport;  // when one last got through
+    private boolean lost;     // said that the connection has gone
     private volatile Map<String, Object> status = Map.of();
 
     ApiLink(Config config) {
@@ -66,6 +68,7 @@ public class ApiLink {
         created = System.nanoTime();
         linked = false;
         warned = false;
+        lost = false;
         sendMods = true;
     }
 
@@ -151,6 +154,7 @@ public class ApiLink {
         });
     }
 
+    private static final long QUIET_NANOS = 60_000_000_000L;
     private volatile boolean sendMods = true;
 
     private void send(MinecraftServer server) {
@@ -169,7 +173,10 @@ public class ApiLink {
             // By identity: an equal event queued during the request must survive.
             events.removeIf(event -> batch.stream().anyMatch(sent -> sent == event));
             if (!linked) TetracubedCore.LOG.info("Connected to the Tetracubed API");
+            if (lost) TetracubedCore.LOG.info("Reconnected to the Tetracubed API");
             linked = true;
+            lost = false;
+            lastReport = System.nanoTime();
             if (server != null) run(server, reply);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -180,6 +187,7 @@ public class ApiLink {
                     ? "the API refused the code. Ask for a new one"
                     : "the API couldn't be reached. Check the code was pasted whole";
             sayIfNeverLinked();
+            sayIfLost();
         }
     }
 
@@ -199,6 +207,17 @@ public class ApiLink {
         if (linked || warned || System.nanoTime() - created < 60_000_000_000L) return;
         warned = true;
         TetracubedCore.LOG.warn("Not connected to the Tetracubed API: {}. Still trying, quietly.", lastProblem);
+    }
+
+    /**
+     * Said once when the API has been out of reach for a minute, which is longer
+     * than it takes to restart, and once more when it's back. Nothing in between.
+     */
+    private void sayIfLost() {
+        if (!linked || lost || System.nanoTime() - lastReport < QUIET_NANOS) return;
+        lost = true;
+        TetracubedCore.LOG.warn("Disconnected from the Tetracubed API. This server carries on as normal, and "
+                + "reconnects by itself. Until then it isn't backed up and Discord can't see it.");
     }
 
     /** Call the API and wait for the reply. Never use this on the server thread. */

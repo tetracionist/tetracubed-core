@@ -68,7 +68,7 @@ Off unless you add `"restore": true` to `modules` in `config/tetracubed/config.j
 
 ## Console
 
-The mod stays quiet. Problems go to the API's log, not this server's console, and an unreachable API never stops the server or fills the log. It says once that it has connected, or once that it hasn't managed to after a minute. Beyond that, the only lines it prints are a config file it can't read, a missing code, one line while it waits for the newest world, and one when it restores a backup.
+The mod stays quiet. Problems go to the API's log, not this server's console, and an unreachable API never stops the server or fills the log. It says once that it has connected, once if the API then goes out of reach for a minute, and once when it's back. Or once that it hasn't managed to after a minute. Beyond that, the only lines it prints are a config file it can't read, a missing code, one line while it waits for the newest world, and one when it restores a backup.
 
 ## Backups
 
