@@ -965,6 +965,42 @@ class ApiTest(unittest.TestCase):
             notify.assert_not_called()
         self.assertEqual(updates._downloaded.get("friend"), "0.6.0")
 
+    def test_a_world_on_aws_can_be_added_started_and_removed(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / f"{file}.json"))
+        self.enterContext(mock.patch.object(usage, "FILE", folder / "usage.json"))
+        add = lambda **body: self.http.post("/worlds", json={"hosted": True, **body}, headers=self.user)
+        for bad in ({"name": "build"}, {"name": "build", "size": "huge"}, {"name": "creative", "size": "small"},
+                    {"name": "build", "size": "small", "minecraft_version": "latest; rm"}):
+            self.assertEqual(add(**bad).status_code, 400, bad)
+        added = add(name="build", size="small", minecraft_version="26.2")  # works without PUBLIC_ADDRESS
+        self.assertEqual((added.status_code, added.json()["hosted"]), (201, True))
+        self.assertAlmostEqual(added.json()["an_hour"], usage.VCPU_HOUR + 4 * usage.GB_HOUR + usage.IPV4_HOUR, places=3)
+        world = self.worlds["build"]
+        self.assertEqual((world.external, world.cpu, world.memory, world.minecraft_version, world.s3_prefix),
+                         (False, 1024, 4096, "26.2", "/worlds/build/"))
+        again = worlds_from({"other": {}})["build"]  # as provision.py and a restarted API see it
+        self.assertEqual((again.external, again.cpu, again.stack_name), (False, 1024, "world-build"))
+
+        with mock.patch.object(operations, "provision", return_value={}) as run:
+            self.assertEqual(self.http.post("/worlds/build/start", headers=self.user).status_code, 202)
+            operations.latest("build").done.wait(5)
+        run.assert_called_once_with("start", "build")
+        delete = lambda: self.http.delete("/worlds/build", headers=self.user)
+        for state in ("running", "paused", "unknown"):
+            watcher._watches.clear()
+            self.pulumi.return_value = watcher.Status(state, "1.2.3.4" if state == "running" else None)
+            self.assertEqual(delete().status_code, 409, state)
+        watcher._watches.clear()
+        self.pulumi.return_value = watcher.Status("stopped")
+        operations._latest.clear()
+        self.assertEqual(delete().status_code, 200)
+        self.assertNotIn("build", worlds_from({"other": {}}))
+        for number in range(main.worlds.MAX_HOSTED):
+            self.assertEqual(add(name=f"w{number}", size="small").status_code, 201)
+        self.assertEqual(add(name="one-too-many", size="small").status_code, 400)
+
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])
         self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)

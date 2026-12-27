@@ -214,31 +214,46 @@ def list_worlds():
 
 class NewWorld(BaseModel):
     name: str = Field(max_length=40)
+    hosted: bool = False  # on our AWS, rather than a server hosted elsewhere
+    size: str | None = Field(default=None, max_length=10)
+    minecraft_version: str | None = Field(default=None, max_length=20)
 
 
 @app.post("/worlds", status_code=201, dependencies=[LoggedIn])
-def link_world(new: NewWorld):
-    """Link a server hosted elsewhere. Returns the code to paste into its mod."""
-    if not os.getenv("PUBLIC_ADDRESS"):
+def add_world(new: NewWorld):
+    """Add a world on AWS, or link a server hosted elsewhere, which returns the code for its mod."""
+    if not new.hosted and not os.getenv("PUBLIC_ADDRESS"):
         raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
     try:
-        world = worlds.link(WORLDS, new.name)
+        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    logger.info(f"{world.name} was linked. It's online once its mod connects")
-    return {"name": world.name, "code": mod_server.mod_code(world)}
+    if world.external:
+        logger.info(f"{world.name} was linked. It's online once its mod connects")
+        return {"name": world.name, "hosted": False, "code": mod_server.mod_code(world)}
+    cost = usage.hourly_cost(world)
+    logger.info(f"{world.name} was added on AWS ({new.size}, about ${cost:.2f} an hour while it's on)")
+    return {"name": world.name, "hosted": True, "an_hour": round(cost, 3)}
 
 
 @app.delete("/worlds/{name}", dependencies=[LoggedIn])
-def unlink_world(name: str):
-    find_world(name)
+def remove_world(name: str):
+    world = find_world(name)
+    if not world.external and world.linked:
+        # Removing it only forgets it, so whatever is still on AWS would be left
+        # running, and costing money, with nothing able to stop it.
+        state = describe(world)["state"]
+        if state != "stopped":
+            raise HTTPException(status_code=409, detail=(
+                f"{name} is {state}. Stop it first, so nothing is left on AWS"
+                if state != "unknown" else f"Can't tell whether {name} is off, so it isn't safe to remove yet"))
     try:
-        worlds.unlink(WORLDS, name)
+        worlds.remove(WORLDS, name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     mod_link.forget(name)
-    logger.info(f"{name} was unlinked")
-    return {"message": f"{name} is unlinked, and its code no longer works"}
+    logger.info(f"{name} was removed")
+    return {"message": f"{name} is removed. What it saved to S3 is kept"}
 
 
 @app.get("/worlds/{name}", dependencies=[LoggedIn])

@@ -22,9 +22,16 @@ CHANGEABLE = {
     "keep_paused_days": (0, 365, "hosted"),    # 0 = forever
     "backup_hours": (0, 7 * 24, "external"),   # 0 = off
 }
-# Servers hosted elsewhere that were linked while running, such as from Discord.
+# Worlds added while running, such as from Discord: ones we host, and servers hosted elsewhere.
 LINKED_FILE = Path.home() / ".config/tetracubed/linked.json"
 MAX_LINKED = 20
+MAX_HOSTED = 5  # of those, how many may be on AWS: each one costs money while it's on
+# Fargate only allows certain pairings of CPU and memory.
+SIZES = {
+    "small": {"cpu": 1024, "memory": 4096},
+    "medium": {"cpu": 2048, "memory": 8192},
+    "large": {"cpu": 4096, "memory": 16384},
+}
 NAME = r"[a-z][a-z0-9-]{0,19}"
 
 
@@ -33,7 +40,7 @@ class World(BaseModel):
 
     name: str
     external: bool = False          # hosted elsewhere: reports in, can't be started here
-    linked: bool = False            # added while running (see link), not in worlds.json
+    linked: bool = False            # added while running (see add), not in worlds.json
     address_env: str | None = None  # external only: variable holding its address, kept out of this public file
     shares: str | None = None       # runs this external world here when it isn't open at home
     s3_prefix: str = ""             # defaults to /worlds/<name>/
@@ -78,7 +85,7 @@ def load_worlds(path: Path = WORLDS_FILE) -> dict[str, World]:
         worlds[name] = world
     for name, settings in _read(LINKED_FILE).items():
         if name not in worlds:  # worlds.json wins if it has since gained that name
-            worlds[name] = World(name=name, external=True, linked=True, s3_prefix=f"/worlds/{name}/", **settings)
+            worlds[name] = _added(name, settings)
     for name, changed in _changes().items():
         for setting, value in changed.items():
             if name in worlds and setting in CHANGEABLE:
@@ -105,26 +112,46 @@ def _changes() -> dict[str, dict]:
     return _read(CHANGES_FILE)
 
 
-def link(worlds: dict[str, World], name: str) -> World:
-    """Add a server hosted elsewhere, so its mod can connect. Kept across restarts and deploys."""
+def _added(name: str, settings: dict) -> World:
+    hosted = settings.get("hosted", False)
+    kept = {key: value for key, value in settings.items() if key != "hosted"}
+    return World(name=name, external=not hosted, linked=True, s3_prefix=f"/worlds/{name}/", **kept)
+
+
+def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | None = None,
+        minecraft_version: str | None = None) -> World:
+    """Add a world while running: one we host on AWS, or a server hosted elsewhere
+    whose mod can then connect. Kept across restarts and deploys."""
     if not re.fullmatch(NAME, name):
         raise ValueError("A name is up to 20 lowercase letters, numbers and dashes, starting with a letter")
     if name in worlds:
         raise ValueError(f"There's already a world called {name}")
-    linked = _read(LINKED_FILE)
-    if len(linked) >= MAX_LINKED:
-        raise ValueError(f"{MAX_LINKED} servers are linked already. Unlink one first")
-    # A random version, so linking the same name again gives a new token.
-    linked[name] = {"token_version": secrets.randbelow(2**62) + 2}
-    _write(LINKED_FILE, linked)
-    worlds[name] = World(name=name, external=True, linked=True, s3_prefix=f"/worlds/{name}/", **linked[name])
+    added = _read(LINKED_FILE)
+    if len(added) >= MAX_LINKED:
+        raise ValueError(f"{MAX_LINKED} worlds have been added already. Remove one first")
+    # A random version, so adding the same name again gives its mod a new token.
+    settings: dict = {"token_version": secrets.randbelow(2**62) + 2}
+    if hosted:
+        if sum(1 for other in added.values() if other.get("hosted")) >= MAX_HOSTED:
+            raise ValueError(f"{MAX_HOSTED} worlds on AWS have been added already. Remove one first")
+        if size not in SIZES:
+            raise ValueError(f"Choose a size: {', '.join(SIZES)}")
+        if minecraft_version and not re.fullmatch(r"[0-9][0-9a-z.\-]{0,19}", minecraft_version):
+            raise ValueError("That doesn't look like a Minecraft version, such as 26.2")
+        settings |= {"hosted": True, **SIZES[size]}
+        if minecraft_version:
+            settings["minecraft_version"] = minecraft_version
+    added[name] = settings
+    _write(LINKED_FILE, added)
+    worlds[name] = _added(name, settings)
     return worlds[name]
 
 
-def unlink(worlds: dict[str, World], name: str) -> None:
-    """Forget a linked server. Its token stops working at once. Its backups are kept."""
+def remove(worlds: dict[str, World], name: str) -> None:
+    """Forget a world that was added while running. Its mod's token stops working at
+    once. What it saved to S3 is kept, so adding the same name again brings it back."""
     if name not in worlds or not worlds[name].linked:
-        raise ValueError(f"{name} wasn't linked this way, so it can't be unlinked")
+        raise ValueError(f"{name} is set up in worlds.json, so it can't be removed from here")
     if any(world.shares == name for world in worlds.values()):
         raise ValueError(f"{name} is shared with a world on ECS")
     for file in (LINKED_FILE, CHANGES_FILE):
