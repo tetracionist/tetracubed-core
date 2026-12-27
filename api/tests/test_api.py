@@ -612,7 +612,7 @@ class OperationLogTest(unittest.TestCase):
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
-        for state in (operations._latest, mod_link._reports, mod_link._commands):
+        for state in (operations._latest, mod_link._reports, mod_link._commands, mod_link._allowed):
             state.clear()
         worlds = worlds_from({"tetracubed": {}, "creative": {}, "friend": {"external": True}})
         self.enterContext(mock.patch.object(main, "WORLDS", worlds))
@@ -821,7 +821,10 @@ class ApiTest(unittest.TestCase):
         change = lambda **body: self.http.post("/worlds/creative/whitelist", json=body, headers=self.user)
         self.assertEqual(self.http.post("/worlds/creative/whitelist", json={"action": "list"}).status_code, 401)
         self.assertEqual(change(action="add", player="Sam").status_code, 409)  # not online
-        self.report()
+        self.report(modules=["backups"])  # its very first report has no version yet
+        refused = change(action="add", player="Sam")
+        self.assertEqual((refused.status_code, "hasn't turned this on" in refused.json()["detail"]), (409, True))
+        self.report(modules=["backups", "commands"])
         for bad in ({"action": "add"}, {"action": "add", "player": "Sam; stop"}, {"action": "op", "player": "Sam"}):
             self.assertIn(change(**bad).status_code, (400, 422), bad)
 
@@ -856,6 +859,10 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(mod("/mod/restore/begin").json(), {"restore": False})
         self.assertEqual(mod("/mod/world/files").status_code, 409)  # nothing it may download
 
+        self.report("friend", mod_version="0.5.0", modules=["backups"])  # its owner hasn't opted in
+        self.assertEqual(ask("daily-1.json"), 409)
+        self.assertEqual(mod("/mod/restore/begin").json(), {"restore": False})
+        self.report("friend", mod_version="0.5.0", modules=["backups", "restore"])
         self.assertEqual(ask("daily-1.json"), 200)
         self.assertEqual(self.world("friend")["restore"], "daily-1.json")
         backups._restores.clear()  # as after this API restarts: the request is in S3

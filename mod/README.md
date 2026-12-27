@@ -10,7 +10,8 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `safe_stop` | Before a stop: counts down, disconnects players, saves, then tells the API |
 | `backups` | Uploads the world's changed files to S3 when the API asks |
 | `sharing` | Lets the world be hosted on ECS while this server is off. Off unless you turn it on |
-| `commands` | Runs whitelist commands for the API, and nothing else |
+| `commands` | Lets the API change this server's whitelist, and nothing else. Off unless you turn it on |
+| `restore` | Lets a backup be restored from Discord. Off unless you turn it on |
 
 ## How it works
 
@@ -62,7 +63,7 @@ For a world that's sometimes hosted on ECS. Turn it on by adding `"sharing": tru
 
 ## Restoring from Discord
 
-A backup can be chosen from the bot's dashboard. The mod puts it in place the next time this server starts, before Minecraft opens the world. The world it replaces is moved to `world-before-<time>` in the server folder, not deleted. The whitelist, ops and bans are left as they are.
+Off unless you add `"restore": true` to `modules` in `config/tetracubed/config.json`. Once it's on, a backup can be chosen from the bot's dashboard. The mod puts it in place the next time this server starts, before Minecraft opens the world. The world it replaces is moved to `world-before-<time>` in the server folder, not deleted. The whitelist, ops and bans are left as they are.
 
 ## Console
 
@@ -75,6 +76,10 @@ Turned on per world with `backup_hours` in the API's `worlds.json`. The mod save
 **Included:** the world, whitelist, ops and player bans. **Not included:** mods, `config/` and `server.properties` (they can contain passwords), and Distant Horizons' cache.
 
 **To restore:** on a computer that's logged in to Pulumi, run `uv run python backups.py <world> <backup> <folder>` in `api/` (`GET /worlds/<world>/backups` lists them). Then stop the server, move the old `world` folder somewhere safe, copy the folder's contents into the server folder, and start again with the same mods and Minecraft version.
+
+## What other people can do to this server
+
+`sharing`, `commands` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads. Worlds the API hosts itself have `commands` and `restore` turned on for them.
 
 ## Settings
 

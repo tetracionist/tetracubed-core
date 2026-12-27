@@ -136,7 +136,7 @@ def main():
             server = subprocess.Popen(
                 [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
-                env={**os.environ, "TETRACUBED_CODE": code})
+                env={**os.environ, "TETRACUBED_CODE": code, "TETRACUBED_ENABLE": "commands"})
 
         def wait_for(name, seconds):
             deadline = time.monotonic() + seconds
@@ -176,6 +176,9 @@ def main():
             assert "whitelist" in answers["a"].lower() and answers["b"] == "This mod doesn't run that command", answers
             print(f"  ok: whitelist command answered: {answers['a']}")
             assert seen["status"]["mod_version"].startswith(MOD_VERSION), seen["status"]
+            # Backups are on unless turned off. Restore and sharing must be asked for; this test asked for commands.
+            on = set(seen["status"]["modules"])
+            assert {"backups", "commands"} <= on and not {"restore", "sharing"} & on, on
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
             server.stdin.write("stop\n")

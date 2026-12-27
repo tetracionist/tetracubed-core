@@ -293,6 +293,9 @@ def request_restore(name: str, restore: Restore):
     world = find_world(name)
     if not world.external:
         raise HTTPException(status_code=400, detail=f"{name} is hosted here, so it has no backups to restore")
+    if restore.backup and mod_link.allows(name, "restore") is False:
+        raise HTTPException(status_code=409, detail=(
+            f"{name}'s owner hasn't turned this on. It's \"restore\" in the mod's settings"))
     backups.request_restore(world, restore.backup)
     if restore.backup:
         logger.info(f"{name} will be restored to {restore.backup} the next time its server starts")

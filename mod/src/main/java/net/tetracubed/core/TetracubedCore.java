@@ -31,7 +31,7 @@ public class TetracubedCore implements DedicatedServerModInitializer {
 
         ApiLink link = new ApiLink(config);
         // Before the modules: sharing decides which copy to open, and a restore changes the copy.
-        if (config.isOn("backups")) Restore.atStartup(link);
+        if (config.isOn("restore")) Restore.atStartup(link);
         MODULES.forEach((name, register) -> {
             if (config.isOn(name)) register.accept(link);
         });

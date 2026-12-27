@@ -6,7 +6,10 @@ import com.google.gson.JsonParseException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -20,10 +23,25 @@ public record Config(String code, Map<String, Boolean> modules) {
     static final boolean SHARED_ON_ECS = "true".equals(System.getenv("TETRACUBED_SHARED"));
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
+    /**
+     * These let someone else change this server or its world, so its owner has to
+     * ask for them. The API turns them on for the worlds it hosts itself.
+     */
+    private static final Set<String> OPT_IN = Set.of("sharing", "commands", "restore");
+    private static final Set<String> TURNED_ON_BY_API = Set.of(
+            Objects.requireNonNullElse(System.getenv("TETRACUBED_ENABLE"), "").split(","));
+    private static final List<String> ALL = List.of(
+            "status", "announcements", "sessions", "safe_stop", "backups", "sharing", "commands", "restore");
+
     public boolean isOn(String module) {
-        // Sharing decides whether the world may open, so it has to be asked for.
-        if (module.equals("sharing")) return SHARED_ON_ECS || modules.getOrDefault(module, false);
-        return modules.getOrDefault(module, true);
+        if (!OPT_IN.contains(module)) return modules.getOrDefault(module, true);
+        return TURNED_ON_BY_API.contains(module) || (module.equals("sharing") && SHARED_ON_ECS)
+                || modules.getOrDefault(module, false);
+    }
+
+    /** Sent to the API, so it can say why something isn't available here. */
+    public List<String> on() {
+        return ALL.stream().filter(this::isOn).toList();
     }
 
     public boolean isConnected() {
@@ -45,7 +63,7 @@ public record Config(String code, Map<String, Boolean> modules) {
     public static Config load() {
         Path path = FabricLoader.getInstance().getConfigDir().resolve("tetracubed/config.json");
         Config file = new Config("", new TreeMap<>(Map.of(
-                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", true)));
+                "status", true, "announcements", true, "sessions", true, "safe_stop", true, "backups", true, "sharing", false, "commands", false, "restore", false)));
         try {
             if (Files.exists(path)) {
                 Config read = GSON.fromJson(Files.readString(path), Config.class);

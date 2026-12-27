@@ -38,6 +38,7 @@ class Report(BaseModel):
     memory_used_mb: int = 0
     memory_max_mb: int = 0
     mod_version: str = Field(default="", max_length=32)  # sent from 0.5.0, which also reports clean stops
+    modules: list[str] = Field(default=[], max_length=20)  # what's switched on in the mod's settings, from 0.5.0
     events: list[Event] = Field(default=[], max_length=200)
 
 
@@ -62,6 +63,7 @@ TROUBLE_AFTER = 3 * 60  # only say so once it has lasted this long
 
 _reports: dict[str, tuple[float, Report]] = {}
 _health: dict[str, Health] = {}
+_allowed: dict[str, dict[str, bool]] = {}  # world -> the modules its mod last said were on
 _asked: dict[str, tuple[threading.Event, list[str]]] = {}  # questions waiting for the mod's answer
 _commands: dict[str, list[dict]] = {}
 _ready_to_stop: dict[str, threading.Event] = {}
@@ -121,6 +123,8 @@ def _check_health(name: str, report: Report, now: float) -> None:
     health = _health.setdefault(name, Health())
     health.stopped = any(event.type == "stopped" for event in report.events)
     health.reports_stops = bool(report.mod_version)
+    if report.modules:  # every report from 0.5.0 on. Remembered after it goes offline, as a restore is asked for then
+        _allowed[name] = {module: True for module in report.modules}
 
     # Tick time is only meaningful while someone is on: an empty server stops ticking.
     if report.players and report.tick_ms > LAG_MS:
@@ -152,10 +156,17 @@ def went_quiet(name: str) -> bool:
     return bool(health and health.reports_stops and not health.stopped)
 
 
+def allows(name: str, module: str) -> bool | None:
+    """Whether that server's owner has switched a module on. None if we haven't heard."""
+    return _allowed[name].get(module, False) if name in _allowed else None
+
+
 def ask(name: str, command: str, timeout: float = 20) -> str:
     """Have the mod run a server command, and return what the server said."""
     if not current(name):
         raise NotConnected(f"{name} isn't online with its mod connected")
+    if allows(name, "commands") is False:
+        raise NotConnected(f"{name}'s owner hasn't turned this on. It's \"commands\" in the mod's settings")
     asked = secrets.token_hex(8)
     done, answer = _asked[asked] = (threading.Event(), [])
     queue(name, {"type": "run", "id": asked, "command": command})  # sent with its next report
@@ -174,7 +185,7 @@ def current(name: str) -> Report | None:
 
 def forget(name: str) -> None:
     """A world that no longer exists."""
-    for state in (_reports, _commands, _health):
+    for state in (_reports, _commands, _health, _allowed):
         state.pop(name, None)
 
 

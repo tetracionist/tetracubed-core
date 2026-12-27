@@ -130,6 +130,7 @@ public class ApiLink {
         List<Event> batch = new ArrayList<>(events);
         JsonObject body = gson.toJsonTree(status).getAsJsonObject();
         body.add("events", gson.toJsonTree(batch));
+        body.add("modules", gson.toJsonTree(config.on()));
         try {
             JsonObject reply = post("/mod/report", body);
 
