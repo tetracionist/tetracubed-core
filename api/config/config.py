@@ -4,11 +4,34 @@ import os
 import pulumi
 
 
+class Esc:
+    """Settings from Pulumi ESC. Their names start with the project's name, which
+    used to be tetracubed-api, so both spellings are read: the ESC environment
+    doesn't have to be edited at the same moment as the code."""
+
+    def __init__(self):
+        self.new, self.old = pulumi.Config(), pulumi.Config("tetracubed-api")
+
+    def get(self, key):
+        value = self.new.get(key)
+        return self.old.get(key) if value is None else value
+
+    def get_secret(self, key):
+        value = self.new.get_secret(key)
+        return self.old.get_secret(key) if value is None else value
+
+    def require_secret(self, key):
+        value = self.get_secret(key)
+        if value is None:
+            raise pulumi.ConfigMissingError(self.new.full_key(key))
+        return value
+
+
 class Config:
     """Settings for one world: worlds.json, then env var, then Pulumi ESC."""
 
     def __init__(self, world=None):
-        esc = pulumi.Config()
+        esc = Esc()
 
         def pick(field, env, key, default=None):
             value = getattr(world, field, None)

@@ -18,7 +18,7 @@ uv run python provision.py start sandbox   # start/stop a world without the API
 uv run python provision.py base            # apply changes to the shared base stack
 ```
 
-Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`). You must be logged into Pulumi; AWS credentials are supplied by ESC.
+Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from the ESC environment `tetracubed-api/dev`. You must be logged into Pulumi; AWS credentials are supplied by ESC.
 
 ## Architecture
 
@@ -41,7 +41,7 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 
 **Why a process per operation:** Pulumi calls block for many minutes, and separate processes keep one world's settings from leaking into another. Only one runs at a time, because the server is small; the rest wait their turn. Operation state is in memory, so run a single uvicorn worker. Restarting the API (a deploy does this) kills any start/stop in progress.
 
-**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
+**Stacks:** `base` holds the network, cluster and roles and is never destroyed. `backups` holds the backup bucket (protected, created automatically the first time a backup is due). Each world is `world-<name>`. The project used to be called `tetracubed-api`: `open_stack` and `existing_stack` move a stack over from it the first time it's needed, keeping everything in it, so always reach stacks through those two. ESC settings are read under either project's name (`config.Esc`). `PULUMI_STACK_NAME` (default `dev`) is the old single stack: `/stop` on the default world still cleans it up, and `/start` won't run alongside it.
 
 ### Lifecycle
 
@@ -76,7 +76,7 @@ Rules that protect world data:
 
 ### Worlds
 
-Settings resolve as `worlds.json`, then environment variable, then ESC (`config/config.py`). The few in `worlds.CHANGEABLE` can also be changed while running (`PUT /worlds/<name>/settings`, used by the bot's menu), each within a fixed range; those are kept in `~/.config/tetracubed/changes.json` and win over `worlds.json`. The default world keeps `s3_prefix: "/"`, its original place at the top of the bucket; others default to `/worlds/<name>/`. Only paths in `SAVED_PATHS` (`infrastructure/data/datasync.py`) survive a stop. `external: true` is a server hosted elsewhere, which can't be started here. Worlds can also be added while running (`POST /worlds`, used by the bot, and `DELETE /worlds/<name>`), and live in `~/.config/tetracubed/linked.json`. One hosted elsewhere has no address and is known only through its mod. One on AWS gets a size from `worlds.SIZES`, and can only be removed once it's fully stopped, because removing only forgets it: anything left on AWS would keep running with nothing able to stop it. Its S3 folder is kept, so adding the same name again brings the world back. `address_env` names the variable holding its address. Never return or log that address, including through connection errors: it may be someone's home, and the deploy logs are public.
+Settings resolve as `worlds.json`, then environment variable, then ESC (`config/config.py`). The few in `worlds.CHANGEABLE` can also be changed while running (`PUT /worlds/<name>/settings`, used by the bot's menu), each within a fixed range; those are kept in `~/.config/tetracubed/changes.json` and win over `worlds.json`. The default world keeps `s3_prefix: "/"`, its original place at the top of the bucket; others default to `/worlds/<name>/`. Only paths in `SAVED_PATHS` (`infrastructure/data/datasync.py`) survive a stop. `external: true` is a server hosted elsewhere, which can't be started here. Worlds can also be added while running (`POST /worlds`, used by the bot, and `DELETE /worlds/<name>`), and live in `~/.config/tetracubed/linked.json`. One hosted elsewhere has no address and is known only through its mod. One on AWS gets a size from `worlds.SIZES`, and can only be removed once it's fully stopped, because removing only forgets it: anything left on AWS would keep running with nothing able to stop it. Its S3 folder is kept, so adding the same name again brings the world back. Worlds from `worlds.json` can be removed the same way, except the default one: their names go in `~/.config/tetracubed/removed.json`, and adding one again restores it exactly as `worlds.json` has it. `address_env` names the variable holding its address. Never return or log that address, including through connection errors: it may be someone's home, and the deploy logs are public.
 
 ### Installing the mod
 
@@ -132,7 +132,7 @@ The `/tetracubed/*` endpoints are for the current Discord bot: default world onl
 
 After deploying, the workflow tries the mod port from GitHub and notes whether it could be reached. It never prints the address.
 
-The server folder, service, Pulumi project and ESC environment are still called `tetracubed-api`. Don't rename the Pulumi project: every world's state is stored under it.
+The server folder, service and ESC environment are still called `tetracubed-api`. The Pulumi project is `tetracubed`; if it's ever renamed again, stacks must be moved the way `provision.bring_over` does, or running worlds are lost track of.
 
 ## Auth model
 

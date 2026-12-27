@@ -26,7 +26,8 @@ from mod_link import mod_jar
 from mod_server import mod_code
 from worlds import DEFAULT_WORLD, World, load_worlds
 
-PROJECT = "tetracubed-api"
+PROJECT = "tetracubed"
+OLD_PROJECT = "tetracubed-api"  # what it was called. Stacks still there are brought over (see bring_over)
 ESC_ENVIRONMENT = "tetracubed-api/dev"
 # The single stack used before worlds had their own.
 LEGACY_STACK = os.getenv("PULUMI_STACK_NAME") or "dev"
@@ -141,7 +142,46 @@ def world_program(world: World, base: dict):
 
 # --- Stack helpers ----------------------------------------------------------
 
+_brought_over: set[str] = set()  # stacks known not to be waiting in the old project
+
+
+def bring_over(name: str) -> None:
+    """Move a stack here from the project's old name, keeping everything in it.
+
+    Every stack is reached through open_stack or existing_stack, which call this
+    first. Looking for a stack only under the new project would make a running
+    world seem stopped, while it stayed on with nothing able to turn it off."""
+    if name in _brought_over:
+        return
+    try:
+        old = auto.select_stack(stack_name=name, project_name=OLD_PROJECT, program=lambda: None)
+    except auto.StackNotFoundError:
+        _brought_over.add(name)
+        return
+    try:
+        new = auto.select_stack(stack_name=name, project_name=PROJECT, program=lambda: None, work_dir=WORK_DIR)
+    except auto.StackNotFoundError:
+        new = None
+    if new:
+        if resource_urns(new) and resource_urns(old):
+            raise RuntimeError(f"The stack {name} holds resources under both {OLD_PROJECT} and {PROJECT}. "
+                               "Sort that out in Pulumi before changing anything")
+        if resource_urns(new) or not resource_urns(old):
+            _brought_over.add(name)  # already in use here; what's left behind is empty
+            return
+        new.workspace.remove_stack(name)  # an empty one, made before the old was found
+    full = old.workspace.pulumi_command.run(
+        ["stack", "--show-name", "--fully-qualify-stack-names", "--stack", name], old.workspace.work_dir, {},
+    ).stdout.strip().split("/")
+    if len(full) != 3:
+        raise RuntimeError(f"Couldn't work out which Pulumi organization {name} belongs to")
+    logger.info(f"Moving the stack {name} from {OLD_PROJECT} to {PROJECT}")
+    old.rename(f"{full[0]}/{PROJECT}/{name}")
+    _brought_over.add(name)
+
+
 def open_stack(name: str, program) -> auto.Stack:
+    bring_over(name)
     stack = auto.create_or_select_stack(
         stack_name=name, project_name=PROJECT, program=program, work_dir=WORK_DIR
     )
@@ -154,6 +194,7 @@ def open_stack(name: str, program) -> auto.Stack:
 
 
 def existing_stack(name: str) -> auto.Stack | None:
+    bring_over(name)
     try:
         return auto.select_stack(
             stack_name=name, project_name=PROJECT, program=lambda: None, work_dir=WORK_DIR

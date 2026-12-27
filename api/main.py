@@ -187,6 +187,7 @@ def describe(world: World) -> dict:
         "state": state,
         "external": world.external,
         "linked": world.linked,
+        "removable": world.name != DEFAULT_WORLD,
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
@@ -239,7 +240,7 @@ def add_world(new: NewWorld):
 @app.delete("/worlds/{name}", dependencies=[LoggedIn])
 def remove_world(name: str):
     world = find_world(name)
-    if not world.external and world.linked:
+    if not world.external:
         # Removing it only forgets it, so whatever is still on AWS would be left
         # running, and costing money, with nothing able to stop it.
         state = describe(world)["state"]
