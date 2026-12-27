@@ -27,8 +27,9 @@ import net.minecraft.server.MinecraftServer;
  * status and any queued events, and receives commands in the reply.
  *
  * All networking happens on its own thread, so a slow or missing API can never
- * lag the game. Unsent events are kept and retried. Nothing is written to the
- * server's console: problems are sent to the API, which does the logging.
+ * lag the game. Unsent events are kept and retried. Problems are sent to the API,
+ * which does the logging; the server's console only hears whether the link has
+ * ever worked.
  */
 public class ApiLink {
     private static final int INTERVAL_SECONDS = 5;
@@ -45,6 +46,9 @@ public class ApiLink {
     private final LinkedBlockingDeque<Event> events = new LinkedBlockingDeque<>(MAX_EVENTS);
     private final Map<String, BiConsumer<MinecraftServer, JsonObject>> commands = new ConcurrentHashMap<>();
     private final Config config;
+    private final long created = System.nanoTime();
+    private boolean linked; // a report has got through at least once
+    private boolean warned;
     private volatile Map<String, Object> status = Map.of();
 
     ApiLink(Config config) {
@@ -136,12 +140,15 @@ public class ApiLink {
 
             // By identity: an equal event queued during the request must survive.
             events.removeIf(event -> batch.stream().anyMatch(sent -> sent == event));
+            if (!linked) TetracubedCore.LOG.info("Connected to the Tetracubed API");
+            linked = true;
             if (server != null) run(server, reply);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
             // The API is offline, so try again next time. Catch everything: an
             // exception here would silently end the schedule.
+            sayIfNeverLinked(e);
         }
     }
 
@@ -150,6 +157,20 @@ public class ApiLink {
         Refused(String message) {
             super(message);
         }
+    }
+
+    /**
+     * Whoever set this up needs to know if it has never worked. Said once, after
+     * giving it a minute, and then nothing more: an API that goes offline later is
+     * not this server's problem.
+     */
+    private void sayIfNeverLinked(Exception problem) {
+        if (linked || warned || System.nanoTime() - created < 60_000_000_000L) return;
+        warned = true;
+        boolean refused = problem instanceof Refused && problem.getMessage().contains("HTTP 401");
+        TetracubedCore.LOG.warn("Not connected to the Tetracubed API: {}. Still trying, quietly.", refused
+                ? "it refused the code in config/tetracubed/config.json. Ask for a new one"
+                : "it couldn't be reached. Check the code in config/tetracubed/config.json was pasted whole");
     }
 
     /** Call the API and wait for the reply. Never use this on the server thread. */

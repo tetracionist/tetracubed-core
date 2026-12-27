@@ -612,8 +612,11 @@ class OperationLogTest(unittest.TestCase):
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
-        for state in (operations._latest, mod_link._reports, mod_link._commands, mod_link._allowed):
+        for state in (operations._latest, mod_link._reports, mod_link._commands, mod_link._allowed,
+                      mod_link._seen_cache, mod_link._refused):
             state.clear()
+        seen = Path(self.enterContext(tempfile.TemporaryDirectory())) / "new" / "seen.json"
+        self.enterContext(mock.patch.object(mod_link, "SEEN_FILE", seen))
         worlds = worlds_from({"tetracubed": {}, "creative": {}, "friend": {"external": True}})
         self.enterContext(mock.patch.object(main, "WORLDS", worlds))
         for state in (watcher._watches, players._answers):
@@ -751,6 +754,7 @@ class ApiTest(unittest.TestCase):
     def test_logs_are_for_logged_in_users_and_only_new_lines_are_sent(self):
         self.assertEqual(self.http.get("/logs").status_code, 401)
         self.addCleanup(logs.logger.remove, logs.logger.add(logs._keep, level="INFO"))
+        self.report()  # its first connection is logged too, which isn't what this is about
         logs._lines.clear()
         self.report(events=[{"type": "problem", "message": "backup failed: disk full"}])
         first = self.http.get("/logs", headers=self.user).json()
@@ -872,6 +876,28 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(mod("/mod/restore/begin").json(), {"restore": False})  # only once
         self.assertEqual((ask("daily-1.json"), ask(None)), (200, 200))
         self.assertIsNone(self.world("friend")["restore"])
+
+    def test_remembers_when_a_mod_connected_and_says_when_one_is_refused(self):
+        said = []
+        with mock.patch.object(mod_link.logger, "info", side_effect=said.append), \
+                mock.patch.object(mod_link.logger, "warning", side_effect=said.append):
+            self.assertIsNone(self.world("friend")["connected"])
+            for _ in range(3):
+                self.report("friend", token="friend.old-code")
+                self.report("friend", token="who.knows")
+            self.assertIsNone(self.world("friend")["connected"])
+            self.report("friend")
+            self.report("friend")
+        self.assertEqual(said, [
+            "A mod tried to connect as friend and was refused. Its code is out of date: send its owner a new one",
+            "A mod tried to connect with an unknown code and was refused",
+            "🔗 friend's mod connected for the first time",
+        ])
+        first = self.world("friend")["connected"]
+        self.assertAlmostEqual(first["last"], time.time(), delta=5)
+        mod_link._seen_cache.clear()  # as after this API restarts
+        mod_link._reports.clear()
+        self.assertEqual(self.world("friend")["connected"], first)
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

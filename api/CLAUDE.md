@@ -98,6 +98,7 @@ A world on ECS with `shares: <external world>` runs that world while it isn't op
 ### Commands, restores and health
 
 - **Opt-in.** `commands` (the whitelist) and `restore` change someone's server, so the mod leaves them off unless its owner turns them on. The mod reports which modules are on, and the API refuses with an explanation when one isn't. Worlds hosted here get both through `TETRACUBED_ENABLE`. Backups are on by default.
+- **Has it linked?** A failed link is otherwise invisible to both sides. The API keeps when each mod first and last connected in `~/.config/tetracubed/seen.json` (`connected` in a world's status), logs a first connection, and logs a refused code at most every 10 minutes, without repeating what was sent. The mod tells its own console once whether it has connected.
 - **Commands.** `mod_link.ask` has the mod run a server command and waits for the answer, which arrives as a `result` event. The mod only runs commands on its own short list (the whitelist), whatever is asked.
 - **Restores.** `PUT /worlds/<name>/restore` records a backup to restore in S3. The mod asks at every start, before the world opens, installs it, and keeps the world it replaced. For a shared world, home then holds the newest copy. A restore waits if ECS has the world open.
 - **Downloads.** A mod may only download the one backup it has been granted (`backups.grant`): a shared world it was just told to open, or a restore that has begun.

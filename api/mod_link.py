@@ -5,11 +5,13 @@ game servers never need an open port or a fixed address.
 """
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import requests
 from loguru import logger
@@ -61,6 +63,11 @@ LAG_MS = 50             # a tick should take under this: Minecraft runs 20 a sec
 MEMORY_FULL = 0.95
 TROUBLE_AFTER = 3 * 60  # only say so once it has lasted this long
 
+SEEN_FILE = Path.home() / ".config/tetracubed/seen.json"  # world -> when its mod first and last connected
+REFUSED_EVERY = 10 * 60
+
+_seen_cache: dict[str, dict] = {}
+_refused: dict[str, float] = {}
 _reports: dict[str, tuple[float, Report]] = {}
 _health: dict[str, Health] = {}
 _allowed: dict[str, dict[str, bool]] = {}  # world -> the modules its mod last said were on
@@ -98,8 +105,50 @@ def authenticate(token: str, worlds: dict[str, World]) -> World | None:
     return None
 
 
+def _remember(name: str) -> None:
+    """Keep when this server's mod first and last connected, so it's known while it's off."""
+    now = time.time()
+    seen = _read_seen()
+    known = seen.get(name)
+    if known and now - known["last"] < 60:
+        return  # often enough
+    if not known:
+        logger.info(f"🔗 {name}'s mod connected for the first time")
+    seen[name] = {"first": known["first"] if known else now, "last": now}
+    SEEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SEEN_FILE.write_text(json.dumps(seen))
+    _seen_cache.update(seen)
+
+
+def _read_seen() -> dict:
+    if not _seen_cache:
+        try:
+            _seen_cache.update(json.loads(SEEN_FILE.read_text()))
+        except (OSError, ValueError):
+            pass
+    return _seen_cache
+
+
+def connected(name: str) -> dict | None:
+    """{"first": ..., "last": ...} as Unix times, or None if its mod has never connected."""
+    return _read_seen().get(name)
+
+
+def refused(token: str, worlds: dict[str, World]) -> None:
+    """A mod sent a code that isn't valid. Worth knowing, as neither side sees it otherwise,
+    but anyone can send these, so say it rarely and never repeat what was sent."""
+    name = token.partition(".")[0]
+    who = f"as {name}" if name in worlds else "with an unknown code"
+    now = time.monotonic()
+    if now - _refused.get(who, -REFUSED_EVERY) >= REFUSED_EVERY:
+        _refused[who] = now
+        hint = ". Its code is out of date: send its owner a new one" if name in worlds else ""
+        logger.warning(f"A mod tried to connect {who} and was refused{hint}")
+
+
 def receive(world: World, report: Report) -> list[dict]:
     _reports[world.name] = (time.monotonic(), report)
+    _remember(world.name)
     if any(event.type == "ready_to_stop" for event in report.events):
         if waiting := _ready_to_stop.get(world.name):
             waiting.set()
@@ -185,6 +234,9 @@ def current(name: str) -> Report | None:
 
 def forget(name: str) -> None:
     """A world that no longer exists."""
+    seen = _read_seen()
+    if seen.pop(name, None):
+        SEEN_FILE.write_text(json.dumps(seen))
     for state in (_reports, _commands, _health, _allowed):
         state.pop(name, None)
 
