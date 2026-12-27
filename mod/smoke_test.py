@@ -169,7 +169,10 @@ def main():
             commands.append({"type": "run", "id": "a", "command": "whitelist list"})
             commands.append({"type": "run", "id": "b", "command": "op Notch"})
             wait_for("result", 30)
-            time.sleep(1)
+            for _ in range(150):  # each answer is sent as soon as its command has run
+                if len(answers) == 2:
+                    break
+                time.sleep(0.2)
             assert "whitelist" in answers["a"].lower() and answers["b"] == "This mod doesn't run that command", answers
             print(f"  ok: whitelist command answered: {answers['a']}")
             assert seen["status"]["mod_version"].startswith(MOD_VERSION), seen["status"]
