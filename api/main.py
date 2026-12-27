@@ -30,6 +30,7 @@ import operations
 import players
 import provision
 import sharing
+import updates
 import usage
 import watcher
 import worlds
@@ -190,6 +191,8 @@ def describe(world: World) -> dict:
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
         "connected": mod_link.connected(world.name),  # when its mod first and last got through
+        "mod": {"version": report.mod_version, "newer": updates.available(report.mod_version)}
+        if report and report.mod_version else None,
         "restore": backups.pending_restore(world, look_up=False),
         "usage": None if world.external else usage.this_month(world),
         # What can be changed while running, for the bot's menu.

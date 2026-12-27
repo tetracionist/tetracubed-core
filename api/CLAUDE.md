@@ -34,6 +34,7 @@ Pulumi state and secrets come from **Pulumi Cloud / ESC** (`tetracubed-api/dev`)
 | `mod_server.py` | The public, encrypted port that mods connect to |
 | `sharing.py` | Hosting someone else's world here: who has it, and which copy is newest |
 | `usage.py` | How long each hosted world has been on this month, and an estimate of the cost |
+| `updates.py` | Tells mods on other people's servers when a newer version is out |
 | `logs.py` | Recent log lines, for the bot to copy to a private Discord channel |
 | `backups.py` | S3 backups for servers hosted elsewhere, synced by the mod |
 | `infrastructure/` | Pulumi components and dynamic providers |
@@ -99,6 +100,7 @@ A world on ECS with `shares: <external world>` runs that world while it isn't op
 
 - **Opt-in.** `commands` (the whitelist) and `restore` change someone's server, so the mod leaves them off unless its owner turns them on. The mod reports which modules are on, and the API refuses with an explanation when one isn't. Worlds hosted here get both through `TETRACUBED_ENABLE`. Backups are on by default.
 - **Has it linked?** A failed link is otherwise invisible to both sides. The API keeps when each mod first and last connected in `~/.config/tetracubed/seen.json` (`connected` in a world's status), logs a first connection, and logs a refused code at most every 10 minutes, without repeating what was sent. The mod tells its own console once whether it has connected.
+- **Updates.** `updates.py` asks GitHub hourly for the newest mod and hashes each jar. Each server is sent an `update` command with the link and SHA-256, unless its owner has turned `updates` off, in which case it's mentioned once in the log. The mod only downloads from this project's releases and checks the hash, and the new jar takes over at its next restart. Worlds hosted here aren't sent this: they fetch the newest mod at every start.
 - **Commands.** `mod_link.ask` has the mod run a server command and waits for the answer, which arrives as a `result` event. The mod only runs commands on its own short list (the whitelist), whatever is asked.
 - **Restores.** `PUT /worlds/<name>/restore` records a backup to restore in S3. The mod asks at every start, before the world opens, installs it, and keeps the world it replaced. For a shared world, home then holds the newest copy. A restore waits if ECS has the world open.
 - **Downloads.** A mod may only download the one backup it has been granted (`backups.grant`): a shared world it was just told to open, or a restore that has begun.

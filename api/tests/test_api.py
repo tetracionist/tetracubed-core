@@ -33,6 +33,7 @@ import operations
 import players
 import provision
 import sharing
+import updates
 import usage
 import watcher
 from infrastructure.data.datasync_provider import DataSyncExecutionProvider
@@ -555,6 +556,57 @@ class OneAtATimeTest(unittest.TestCase):
         self.assertEqual(most, [1, 1, 1])
 
 
+class UpdatesTest(unittest.TestCase):
+    OFFER = {"version": "0.6.0", "file": "tetracubed-core-0.6.0+26.2.jar", "url": "https://x/a.jar", "sha256": "ab" * 32}
+
+    def setUp(self):
+        for state in (updates._said, updates._downloaded):
+            state.clear()
+        self.enterContext(mock.patch.object(updates, "newest", side_effect=lambda mc: self.OFFER if mc == "26.2" else None))
+        self.said = []
+        self.enterContext(mock.patch.object(updates.logger, "info", side_effect=self.said.append))
+
+    def test_a_server_is_told_once_to_download_a_newer_mod(self):
+        check = lambda version, on=True: updates.check("friend", version, on)
+        for current in ("0.6.0+26.2", "0.10.0+26.2", "0.5.0+26.4"):  # up to date, ahead, or no jar for its Minecraft
+            self.assertIsNone(check(current))
+        self.assertEqual(check("0.5.9+26.2"), {"type": "update", **self.OFFER})
+        self.assertIsNone(check("0.5.9+26.2"))  # already told
+        updates.downloaded("friend", "0.6.0")
+        with mock.patch.object(updates.time, "monotonic", return_value=time.monotonic() + 2 * updates.OFFER_AGAIN):
+            self.assertIsNone(check("0.5.9+26.2"))  # it has it, and is waiting for a restart
+        self.assertIsNone(check("0.6.0+26.2"))  # restarted on the new one
+        self.assertEqual(updates.available("0.5.9+26.2"), "0.6.0")
+        self.assertIsNone(updates.available("0.6.0+26.2"))
+
+    def test_a_failed_download_is_offered_again_later(self):
+        self.assertTrue(updates.check("friend", "0.5.9+26.2", True))
+        with mock.patch.object(updates.time, "monotonic", return_value=time.monotonic() + 2 * updates.OFFER_AGAIN):
+            self.assertTrue(updates.check("friend", "0.5.9+26.2", True))
+
+    def test_a_server_with_updates_off_is_only_mentioned_once(self):
+        for _ in range(3):
+            self.assertIsNone(updates.check("friend", "0.5.9+26.2", False))
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("friend is on mod 0.5.9, and 0.6.0 is out", self.said[0])
+
+    def test_reads_the_newest_release_and_hashes_each_jar(self):
+        mock.patch.stopall()
+        release = {"tag_name": "mod-v0.6.0", "assets": [
+            {"name": "tetracubed-core-0.6.0+26.2.jar", "browser_download_url": "https://x/a.jar"},
+            {"name": "notes.txt", "browser_download_url": "https://x/notes"}]}
+        replies = {updates.RELEASE: mock.Mock(json=lambda: release), "https://x/a.jar": mock.Mock(content=b"jar")}
+        with mock.patch.object(updates.requests, "get", side_effect=lambda url, timeout: replies[url]) as get:
+            updates._newest.clear()
+            updates._fetch()
+            updates._fetch()  # the jar isn't downloaded again
+        self.assertEqual(updates._newest, {"26.2": {
+            "version": "0.6.0", "file": "tetracubed-core-0.6.0+26.2.jar", "url": "https://x/a.jar",
+            "sha256": hashlib.sha256(b"jar").hexdigest()}})
+        self.assertEqual(get.call_count, 3)
+        updates._newest.clear()
+
+
 class HealthTest(unittest.TestCase):
     def setUp(self):
         mod_link._health.clear()
@@ -615,6 +667,7 @@ class ApiTest(unittest.TestCase):
         for state in (operations._latest, mod_link._reports, mod_link._commands, mod_link._allowed,
                       mod_link._seen_cache, mod_link._refused):
             state.clear()
+        self.enterContext(mock.patch.object(updates, "newest", return_value=None))  # no calls to GitHub
         seen = Path(self.enterContext(tempfile.TemporaryDirectory())) / "new" / "seen.json"
         self.enterContext(mock.patch.object(mod_link, "SEEN_FILE", seen))
         worlds = worlds_from({"tetracubed": {}, "creative": {}, "friend": {"external": True}})
@@ -898,6 +951,19 @@ class ApiTest(unittest.TestCase):
         mod_link._seen_cache.clear()  # as after this API restarts
         mod_link._reports.clear()
         self.assertEqual(self.world("friend")["connected"], first)
+
+    def test_only_servers_hosted_elsewhere_are_sent_updates(self):
+        offer = UpdatesTest.OFFER
+        updates._said.clear()
+        with mock.patch.object(updates, "newest", return_value=offer):
+            hosted = self.report("creative", mod_version="0.5.0+26.2", modules=["updates"]).json()["commands"]
+            elsewhere = self.report("friend", mod_version="0.5.0+26.2", modules=["updates"]).json()["commands"]
+            self.assertEqual((hosted, elsewhere), ([], [{"type": "update", **offer}]))
+            self.assertEqual(self.world("friend")["mod"], {"version": "0.5.0+26.2", "newer": "0.6.0"})
+            with mock.patch.object(mod_link, "notify") as notify:
+                self.report("friend", mod_version="0.5.0+26.2", modules=["updates"], events=[{"type": "updated", "message": "0.6.0"}])
+            notify.assert_not_called()
+        self.assertEqual(updates._downloaded.get("friend"), "0.6.0")
 
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])

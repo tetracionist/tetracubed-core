@@ -17,11 +17,12 @@ import requests
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import updates
 from worlds import World
 
 MOD_RELEASE = "https://api.github.com/repos/tetracionist/tetracubed-core/releases/latest"
 ONLINE_SECONDS = 45     # no report for this long means offline
-PRIVATE = {"problem", "result", "stopped"}  # events that aren't news for Discord
+PRIVATE = {"problem", "result", "stopped", "updated"}  # events that aren't news for Discord
 STOP_WARNING = 30       # countdown shown to players
 HAND_BACK_WARNING = 5 * 60  # the same, when a shared world's owner wants it back
 HAND_BACK = 45 * 60     # longest a shared world may take to upload
@@ -161,6 +162,12 @@ def receive(world: World, report: Report) -> list[dict]:
                 _asked[asked][1].append(answer)
                 _asked[asked][0].set()
     _check_health(world.name, report, time.monotonic())
+    for event in report.events:
+        if event.type == "updated":
+            updates.downloaded(world.name, event.message)
+    if report.mod_version and world.external:  # worlds hosted here fetch the newest mod at every start
+        if update := updates.check(world.name, report.mod_version, "updates" in report.modules):
+            queue(world.name, update)
     # One post per report keeps messages in order. Discord allows 2000 characters.
     if lines := [event.message for event in report.events if event.message and event.type not in PRIVATE]:
         notify(f"**{world.name}**\n{chr(10).join(lines)}"[:2000])

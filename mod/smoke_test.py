@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 VERSION, FABRIC_API = sys.argv[1:]
@@ -31,6 +32,7 @@ answers = {}    # id -> what the server said when the mod ran a command for us
 listed = {}     # path -> [sha256, size], as the mod described its world
 uploaded = {}   # sha256 -> size
 storage_port = None
+NEWER_JAR = None
 
 
 class StandInApi(http.server.BaseHTTPRequestHandler):
@@ -65,6 +67,9 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
         elif self.path == "/mod/backup/finish":
             seen["second backup" if "backup" in seen else "backup"] = True
         self.answer(json.dumps(reply).encode())
+
+    def do_GET(self):  # a newer version of the mod, as GitHub would serve it
+        self.answer(NEWER_JAR.read_bytes() if self.path == f"/{NEWER_JAR.name}" else b"")
 
     def do_PUT(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
@@ -119,7 +124,15 @@ def main():
 
         (folder / "mods").mkdir()
         (folder / ".fabric/server").mkdir(parents=True)
-        shutil.copy(max((HERE / "build/libs").glob(f"*+{VERSION}.jar"), key=os.path.getmtime), folder / "mods")
+        built = max((HERE / "build/libs").glob(f"*+{VERSION}.jar"), key=os.path.getmtime)
+        shutil.copy(built, folder / "mods")
+        # An older copy, as an earlier update would leave behind. It should be tidied away.
+        older = folder / "mods" / f"tetracubed-core-0.0.1+{VERSION}.jar"
+        with zipfile.ZipFile(older, "w") as empty:
+            empty.writestr("left-behind.txt", "")
+        global NEWER_JAR
+        NEWER_JAR = folder / f"tetracubed-core-99.0.0+{VERSION}.jar"
+        shutil.copy(built, NEWER_JAR)
         download("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/"
                  + urllib.parse.quote(f"{FABRIC_API}/fabric-api-{FABRIC_API}.jar"), folder / "mods/fabric-api.jar")
         installer = next(i["version"] for i in get_json("https://meta.fabricmc.net/v2/versions/installer") if i["stable"])
@@ -134,7 +147,8 @@ def main():
 
         with open(folder / "log.txt", "w") as log:
             server = subprocess.Popen(
-                [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
+                [f"{os.environ['JAVA_HOME']}/bin/java" if "JAVA_HOME" in os.environ else "java", "-Xmx1500M",
+                 f"-Dtetracubed.updates.from=http://127.0.0.1:{storage_port}/", "-jar", "server.jar", "nogui"], cwd=folder, stdout=log,
                 stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True,
                 env={**os.environ, "TETRACUBED_ENABLE": "commands"})
 
@@ -168,6 +182,26 @@ def main():
             assert console("That isn't a whole code") and console("Code saved. Connected to the Tetracubed API."), "link command"
             assert json.loads((folder / "config/tetracubed/config.json").read_text())["code"] == code
             print("  ok: linked from the console, without a restart")
+
+            # A newer version is downloaded next to the running one, but only if it's the real thing.
+            assert not older.exists(), "the older copy wasn't tidied away"
+            update = {"type": "update", "version": "99.0.0", "file": NEWER_JAR.name,
+                      "url": f"http://127.0.0.1:{storage_port}/{NEWER_JAR.name}"}
+            arrived = folder / "mods" / NEWER_JAR.name
+            commands.append({**update, "sha256": "0" * 64})
+            commands.append({**update, "url": f"http://127.0.0.1:{storage_port + 1}/{NEWER_JAR.name}"})
+            for _ in range(100):
+                if "problem" in seen:
+                    break
+                time.sleep(0.2)
+            time.sleep(1)
+            assert "didn't match" in seen.pop("problem", "") or "releases" in seen.get("problem", ""), seen
+            seen.pop("problem", None)
+            assert not arrived.exists() and not list((folder / "mods").glob("*.part")), "a bad download was kept"
+            commands.append({**update, "sha256": hashlib.sha256(NEWER_JAR.read_bytes()).hexdigest()})
+            wait_for("updated", 30)
+            assert arrived.read_bytes() == NEWER_JAR.read_bytes() and seen["updated"] == "99.0.0"
+            print("  ok: refused two bad updates, then downloaded a good one")
             wait_for("status", 20)
             time.sleep(4)  # let it pause
             (folder / "world/empty.txt").touch()  # worlds can hold empty files
@@ -195,9 +229,9 @@ def main():
             assert "whitelist" in answers["a"].lower() and answers["b"] == "This mod doesn't run that command", answers
             print(f"  ok: whitelist command answered: {answers['a']}")
             assert seen["status"]["mod_version"].startswith(MOD_VERSION), seen["status"]
-            # Backups are on unless turned off. Restore and sharing must be asked for; this test asked for commands.
+            # Backups and updates are on unless turned off. Restore and sharing must be asked for; this test asked for commands.
             on = set(seen["status"]["modules"])
-            assert {"backups", "commands"} <= on and not {"restore", "sharing"} & on, on
+            assert {"backups", "updates", "commands"} <= on and not {"restore", "sharing"} & on, on
             commands.append({"type": "prepare_stop", "seconds": 1})
             wait_for("ready_to_stop", 30)
             type_in("stop")

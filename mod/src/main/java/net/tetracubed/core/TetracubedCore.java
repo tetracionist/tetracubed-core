@@ -20,7 +20,8 @@ public class TetracubedCore implements DedicatedServerModInitializer {
             "safe_stop", SafeStop::register,
             "backups", Backups::register,
             "sharing", Sharing::register,
-            "commands", Remote::register);
+            "commands", Remote::register,
+            "updates", Updates::register);
 
     @Override
     public void onInitializeServer() {

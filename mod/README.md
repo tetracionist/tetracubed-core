@@ -12,6 +12,7 @@ A server-side Fabric mod that connects a Minecraft server to the Tetracubed API.
 | `sharing` | Lets the world be hosted on ECS while this server is off. Off unless you turn it on |
 | `commands` | Lets the API change this server's whitelist, and nothing else. Off unless you turn it on |
 | `restore` | Lets a backup be restored from Discord. Off unless you turn it on |
+| `updates` | Downloads newer versions of this mod. On unless you turn it off |
 
 ## How it works
 
@@ -77,9 +78,15 @@ Turned on per world with `backup_hours` in the API's `worlds.json`. The mod save
 
 **To restore:** on a computer that's logged in to Pulumi, run `uv run python backups.py <world> <backup> <folder>` in `api/` (`GET /worlds/<world>/backups` lists them). Then stop the server, move the old `world` folder somewhere safe, copy the folder's contents into the server folder, and start again with the same mods and Minecraft version.
 
+## Updates
+
+When a newer version is released for your Minecraft version, the mod downloads it into `mods` next to the running one, and says so once in the console. Nothing changes until the server next restarts: Fabric then loads the newer jar, and that one deletes the older copy.
+
+It only downloads from this project's GitHub releases, and only keeps a file that matches the fingerprint the API sent, so a damaged or swapped download is thrown away. That doesn't protect against a bad release being published in the first place. To update by hand instead, set `"updates": false` in `modules`.
+
 ## What other people can do to this server
 
-`sharing`, `commands` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads. Worlds the API hosts itself have `commands` and `restore` turned on for them.
+`sharing`, `commands` and `restore` let someone with access to the API change this server or its world, so they stay off until you turn them on in `modules`. Everything else only reports or uploads, apart from `updates`, which replaces this mod with a newer version of itself. Worlds the API hosts itself have `commands` and `restore` turned on for them.
 
 ## Settings
 
