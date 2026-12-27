@@ -73,12 +73,12 @@ def start(app: FastAPI) -> uvicorn.Server | None:
     if not address:
         logger.info("Mods can't connect yet: PUBLIC_ADDRESS isn't set")
         return None
+    listener = socket.socket()
     try:
         port = int(address.rpartition(":")[2])
         if port == API_PORT:
             raise ValueError(f"port {port} is the private API's own. Choose another, such as 8443")
         # Claim the port here, not in the thread, so a failure is caught and reported.
-        listener = socket.socket()
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("0.0.0.0", port))
         listener.listen(100)  # so a second claim on the port fails, instead of sharing it
@@ -91,6 +91,7 @@ def start(app: FastAPI) -> uvicorn.Server | None:
             timeout_keep_alive=65,
         ))
     except Exception as e:  # the rest of the API must still start
+        listener.close()
         # Not the address itself: these logs are public.
         logger.error("Mods can't connect: couldn't listen on the port in PUBLIC_ADDRESS, which must "
                      f"look like 1.2.3.4:8443 ({type(e).__name__}: {str(e).replace(address, 'the address')})")

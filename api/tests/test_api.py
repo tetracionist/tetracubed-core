@@ -714,6 +714,23 @@ class ApiTest(unittest.TestCase):
         self.assertNotEqual(link("sams").json()["code"], token)  # a new code each time
         self.assertIsNone(self.worlds["sams"].backup_hours)
 
+    def test_settings_can_be_changed_within_their_limits(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(main.worlds, "CHANGES_FILE", folder / "changes.json"))
+        put = lambda world, setting, value: self.http.put(
+            f"/worlds/{world}/settings", json={"setting": setting, "value": value}, headers=self.user).status_code
+        self.assertEqual(self.http.put("/worlds/creative/settings", json={"setting": "pause_minutes", "value": 5}).status_code, 401)
+        self.assertEqual(self.world("creative")["settings"], {"pause_minutes": 15, "keep_paused_days": 7})
+        self.assertEqual(self.world("friend")["settings"], {"backup_hours": 0})
+        for world, setting, value in (
+            ("creative", "pause_minutes", -1), ("creative", "pause_minutes", 1441), ("creative", "cpu", 1),
+            ("creative", "backup_hours", 6), ("friend", "pause_minutes", 5), ("friend", "backup_hours", 169),
+        ):
+            self.assertEqual(put(world, setting, value), 400, (world, setting, value))
+        self.assertEqual((put("creative", "pause_minutes", 0), put("friend", "backup_hours", 12)), (200, 200))
+        self.assertEqual(self.worlds["creative"].pause_minutes, 0)  # the watcher reads it from here
+        self.assertEqual(self.world("friend")["settings"], {"backup_hours": 12})
+
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])
         self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)
