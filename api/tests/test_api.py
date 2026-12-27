@@ -52,8 +52,8 @@ def worlds_from(data: dict) -> dict[str, World]:
 
 
 class WorldsTest(unittest.TestCase):
-    def test_repo_file_is_valid_and_default_keeps_its_current_folder(self):
-        self.assertEqual(load_worlds()["tetracubed"].s3_prefix, "/")
+    def test_repo_file_is_valid_and_every_world_has_its_own_folder(self):
+        self.assertEqual(load_worlds()["tetracubed"].s3_prefix, "/worlds/tetracubed/")
 
     def test_each_world_gets_its_own_folder(self):
         self.assertEqual(worlds_from({"a": {}})["a"].s3_prefix, "/worlds/a/")
