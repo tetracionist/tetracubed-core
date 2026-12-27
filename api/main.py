@@ -188,6 +188,11 @@ def describe(world: World) -> dict:
         "error": operation.error if operation else None,
         "last_backup": backups.state(world).last,
         "backup_hours": world.backup_hours,
+        # What can be changed while running, for the bot's menu.
+        "settings": {
+            setting: getattr(world, setting) or 0
+            for setting, (_, _, kind) in worlds.CHANGEABLE.items() if (kind == "external") == world.external
+        },
         # Never an external server's: it may be someone's home.
         "address": world.hostname or known.hostname or known.address,
         "players": playing,  # None: not answering, or still starting up
@@ -273,6 +278,23 @@ def request_backup(name: str):
 
 class BackupSchedule(BaseModel):
     hours: int = Field(ge=1, le=168)
+
+
+class Setting(BaseModel):
+    setting: str = Field(max_length=40)
+    value: int
+
+
+@app.put("/worlds/{name}/settings", dependencies=[LoggedIn])
+def change_setting(name: str, change: Setting):
+    """Change one of worlds.CHANGEABLE. Takes effect at once, and is kept across deploys."""
+    world = find_world(name)
+    try:
+        worlds.change(world, change.setting, change.value)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"{name}: {change.setting} is now {change.value}")
+    return {"message": f"{name}: {change.setting} is now {change.value}"}
 
 
 @app.put("/worlds/{name}/backup-hours", dependencies=[LoggedIn])

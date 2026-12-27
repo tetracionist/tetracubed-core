@@ -16,7 +16,12 @@ WORLDS_FILE = Path(__file__).parent / "worlds.json"
 # Settings changed while running, such as from Discord. They win over worlds.json,
 # and live outside the app folder, which every deploy overwrites.
 CHANGES_FILE = Path.home() / ".config/tetracubed/changes.json"
-CHANGEABLE = {"backup_hours"}
+# setting -> (smallest, largest, whether it's for worlds we host or servers hosted elsewhere)
+CHANGEABLE = {
+    "pause_minutes": (0, 24 * 60, "hosted"),   # 0 = never
+    "keep_paused_days": (0, 365, "hosted"),    # 0 = forever
+    "backup_hours": (0, 7 * 24, "external"),   # 0 = off
+}
 # Servers hosted elsewhere that were linked while running, such as from Discord.
 LINKED_FILE = Path.home() / ".config/tetracubed/linked.json"
 MAX_LINKED = 20
@@ -133,6 +138,11 @@ def change(world: World, setting: str, value) -> None:
     """Change a setting now, and keep it across restarts and deploys."""
     if setting not in CHANGEABLE:
         raise ValueError(f"{setting} can't be changed while running")
+    smallest, largest, kind = CHANGEABLE[setting]
+    if (kind == "external") != world.external:
+        raise ValueError(f"{setting} doesn't apply to {world.name}")
+    if isinstance(value, bool) or not isinstance(value, int) or not smallest <= value <= largest:
+        raise ValueError(f"{setting} must be a whole number from {smallest} to {largest}")
     changes = _changes()
     changes.setdefault(world.name, {})[setting] = value
     _write(CHANGES_FILE, changes)

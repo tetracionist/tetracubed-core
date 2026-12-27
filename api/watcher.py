@@ -168,7 +168,10 @@ def act(world: World, watch: Watch, action: str, now: float, reason: str = "") -
     except operations.Busy:
         return
     watch.refresh_at = 0
-    logger.info(f"{world.name}: automatic {action} {reason}")
+    if reason:
+        logger.info(f"{world.name} {reason}, so it's being {'paused' if action == 'pause' else 'stopped'} automatically")
+    else:
+        logger.info(f"{world.name} isn't answering, so its address is being checked")
     if reason:
         watch.wait_until = now + RETRY  # only matters if it fails
         mod_link.notify(f"**{world.name}** {reason}, so it's being {'paused' if action == 'pause' else 'stopped'}.")
