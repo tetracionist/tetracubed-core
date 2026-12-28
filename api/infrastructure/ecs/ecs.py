@@ -71,6 +71,8 @@ class EcsComponent(ComponentResource):
             "MODS": "\n".join(mods),
             **extra_env,
         }
+        if config.seed:
+            environment["SEED"] = config.seed  # Minecraft only reads it when it creates the world
         region = aws.get_region().region
 
         def container(ops):

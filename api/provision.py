@@ -267,12 +267,41 @@ def ensure_base(update: bool = False) -> dict:
         return outputs(stack)
 
 
+def match_home(world: World) -> None:
+    """A world that runs a self-hosted server's world is set up like that server,
+    not like our own worlds. Otherwise it would get our Minecraft version, which
+    the mod refuses (Minecraft can't undo an upgrade), and our main world's mods
+    and startup game rules, which would change someone else's world.
+
+    - Minecraft: the version the server last handed the world over under.
+    - Mods: the ones that server reported which Modrinth has, at the same versions.
+    - Startup commands: none.
+    Anything set on the world itself still wins."""
+    if not world.shares:
+        return
+    import mods
+    import sharing  # here, because sharing needs AWS keys that most starts never touch
+
+    if version := sharing.minecraft_version(world):
+        if version != world.minecraft_version:
+            logger.info(f"{world.name} will use Minecraft {version}, to match {world.shares}")
+        world.minecraft_version = version
+    if world.startup_commands is None:
+        world.startup_commands = []
+    if world.modrinth_projects is None:
+        world.modrinth_projects, missing = mods.for_a_twin(world.shares)
+        if missing:
+            logger.warning(f"{world.name} can't install {', '.join(missing)}: Modrinth doesn't have them. "
+                           f"If the world needs one, it won't open here")
+
+
 def start(world: World) -> dict:
     if world.name == DEFAULT_WORLD and resource_urns(legacy := existing_stack(LEGACY_STACK)):
         if ip := outputs(legacy).get("public_ip"):
             return {"message": f"Already running on the old '{LEGACY_STACK}' stack", "public_ip": ip}
         raise RuntimeError(f"The old '{LEGACY_STACK}' stack is half-deployed. Stop the server first.")
 
+    match_home(world)
     base = ensure_base()
     stack = open_stack(world.stack_name, lambda: world_program(world, base))
 

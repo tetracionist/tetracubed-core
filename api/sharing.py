@@ -155,6 +155,11 @@ def _submit(world: World, action: str) -> None:
         pass  # still starting; the mod keeps asking
 
 
+def minecraft_version(world: World) -> str | None:
+    """The Minecraft version the shared world was last open under at home."""
+    return _load(home_name(world)).minecraft
+
+
 def check_start(world: World) -> None:
     """Don't spend 10 minutes starting a server that won't be allowed to open the world."""
     if not world.shares:
