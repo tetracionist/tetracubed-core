@@ -67,6 +67,8 @@ Rules that protect world data:
 - Starting a running world only updates the service manager and DNS (to repair the address after a crash). A full update could replace the container under the players.
 - Providers are pickled **by module path** into stack state. Don't move or rename `infrastructure/*/*_provider.py` or their classes while a world is running.
 
+Servers' console output goes to the CloudWatch log group `/ecs/minecraft`, which the container creates itself. After each start, `provision.expire_logs` sets it to delete after 30 days. That's best effort, and needs `logs:PutRetentionPolicy`.
+
 ### Pausing
 
 `pause` deletes only `ddns-update`, `ecs-service-manager` and `efs-to-s3-auto`. That stops the server and saves to S3 but keeps EFS, so the next start skips the download. A paused world has no save step, so a later `stop` just deletes the storage.

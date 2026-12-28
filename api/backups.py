@@ -83,20 +83,7 @@ def _s3():
     global _aws
     with _aws_lock:
         if not _aws or time.monotonic() - _aws[0] > 20 * 60:
-            keys = {}
-            if not os.getenv("AWS_ACCESS_KEY_ID"):
-                opened = subprocess.run(
-                    ["pulumi", "env", "open", provision.esc_environment(), "--format", "json"],
-                    capture_output=True, text=True, timeout=60,
-                )
-                if opened.returncode:
-                    raise RuntimeError(f"Couldn't open the ESC environment: {opened.stderr[-300:]}")
-                env = json.loads(opened.stdout).get("environmentVariables", {})
-                keys = {
-                    "aws_access_key_id": env["AWS_ACCESS_KEY_ID"],
-                    "aws_secret_access_key": env["AWS_SECRET_ACCESS_KEY"],
-                    "aws_session_token": env.get("AWS_SESSION_TOKEN"),
-                }
+            keys = provision.aws_keys()
             bucket = _bucket()
             region = os.getenv("AWS_REGION") or "eu-west-2"
             try:  # where the bucket really is, in case it isn't where this API is set to work

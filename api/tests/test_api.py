@@ -237,6 +237,18 @@ class EscEnvironmentTest(unittest.TestCase):
         stack.add_environments.assert_called_once_with("tetracubed/prod")
 
 
+class LogsExpireTest(unittest.TestCase):
+    def test_server_logs_are_set_to_expire_and_a_refusal_never_fails_a_start(self):
+        import boto3
+        with mock.patch.object(provision, "aws_keys", return_value={}), mock.patch.object(boto3, "client") as client:
+            provision.expire_logs()
+            client.return_value.put_retention_policy.assert_called_once_with(logGroupName="/ecs/minecraft", retentionInDays=30)
+            client.return_value.put_retention_policy.side_effect = RuntimeError("AccessDenied")
+            provision.expire_logs()  # logged, and nothing more
+        with mock.patch.object(provision, "aws_keys", side_effect=RuntimeError("no ESC")):
+            provision.expire_logs()
+
+
 class WorldStateTest(unittest.TestCase):
     def state(self, *names):
         urns = [f"urn:pulumi:world-a::tetracubed-api::some:Type::{name}" for name in names]
