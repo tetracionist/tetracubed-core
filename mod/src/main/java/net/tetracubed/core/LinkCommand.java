@@ -12,13 +12,33 @@ import net.minecraft.server.permissions.Permissions;
 
 /**
  * "tetracubed link <code>" connects this server to the API without a restart, and
- * "tetracubed status" says whether it's connected. For the console and operators.
+ * "tetracubed status" says whether it's connected. Those are for the console and
+ * operators. "worlds", "go <world>" and "hub" move a player between worlds (see Hub).
  */
 final class LinkCommand {
     static void register(CommandDispatcher<CommandSourceStack> dispatcher, ApiLink link) {
         dispatcher.register(Commands.literal("tetracubed")
-                .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_ADMIN)))
-                .then(Commands.literal("link").then(Commands.argument("code", restOfLine())
+                // For any player: moving between worlds
+                .then(Commands.literal("worlds").executes(context -> {
+                    String player = playerName(context.getSource());
+                    if (player == null || !Hub.IS_HUB) return refuse(context.getSource(), "That only works for a player in the hub.");
+                    Hub.showMenu(context.getSource().getServer(), player);
+                    return 1;
+                }))
+                .then(Commands.literal("go").then(Commands.argument("world", restOfLine()).executes(context -> {
+                    String player = playerName(context.getSource());
+                    if (player == null || !Hub.IS_HUB) return refuse(context.getSource(), "That only works for a player in the hub.");
+                    Hub.go(context.getSource().getServer(), link, player, context.getArgument("world", String.class).strip());
+                    return 1;
+                })))
+                .then(Commands.literal("hub").executes(context -> {
+                    String player = playerName(context.getSource());
+                    if (player == null) return refuse(context.getSource(), "That only works for a player.");
+                    Hub.back(context.getSource().getServer(), player);
+                    return 1;
+                }))
+                // For the console and operators: linking this server to the API
+                .then(Commands.literal("link").requires(admin()).then(Commands.argument("code", restOfLine())
                         .executes(context -> {
                             Config config = link.config().withCode(context.getArgument("code", String.class));
                             if (!config.isConnected()) {
@@ -31,10 +51,23 @@ final class LinkCommand {
                             report(context.getSource(), link, "Code saved. ");
                             return 1;
                         })))
-                .then(Commands.literal("status").executes(context -> {
+                .then(Commands.literal("status").requires(admin()).executes(context -> {
                     report(context.getSource(), link, "");
                     return 1;
                 })));
+    }
+
+    private static java.util.function.Predicate<CommandSourceStack> admin() {
+        return Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_ADMIN));
+    }
+
+    private static String playerName(CommandSourceStack source) {
+        return source.getPlayer() == null ? null : source.getPlayer().getName().getString();
+    }
+
+    private static int refuse(CommandSourceStack source, String why) {
+        source.sendFailure(Component.literal(why));
+        return 0;
     }
 
     /**

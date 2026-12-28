@@ -41,6 +41,7 @@ public class TetracubedCore implements DedicatedServerModInitializer {
             if (config.isOn(name) && (linked || !name.equals("sharing"))) register.accept(link);
         });
 
+        Hub.register(link);
         ServerLifecycleEvents.SERVER_STARTED.register(link::start);
         // Sent with the final report, so the API can tell a shutdown from a crash.
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> link.event("stopped", ""));

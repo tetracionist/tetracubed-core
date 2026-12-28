@@ -1358,6 +1358,58 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(add(name="sams").status_code, 201)
         self.assertIn("already exists", add(name="sams-ecs", hosted=True, size="small", shares="sams", seed="1").json()["detail"])
 
+    def test_the_hub_offers_our_worlds_and_only_trusted_players_may_start_one(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE", "REMOVED_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / f"{file}.json"))
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        self.enterContext(mock.patch.object(mod_server, "mod_code", return_value="code"))
+        add = lambda **body: self.http.post("/worlds", json=body, headers=self.user)
+        made = add(name="hub", hub=True)
+        self.assertEqual((made.status_code, made.json()["hub"]), (201, True))
+        hub = self.worlds["hub"]
+        self.assertEqual((hub.external, hub.cpu, hub.memory, hub.modrinth_projects), (False, 1024, 2048, []))
+        self.assertIn("already the hub", add(name="hub-two", hub=True).json()["detail"])
+        self.assertEqual(load_worlds(main.worlds.WORLDS_FILE)["hub"].hub, True)   # and after a restart
+
+        token = mod_link.mod_token(hub)
+        ask = lambda path, body=None, world=None: self.mods.post(
+            path, json=body or {}, headers={"Authorization": f"Bearer {mod_link.mod_token(world) if world else token}"})
+        self.assertEqual(ask("/mod/hub/worlds", world=self.worlds["creative"]).status_code, 403)   # only the hub may ask
+        self.assertEqual(ask("/mod/hub/start", {"world": "creative", "player": "Sam", "trusted": True},
+                             world=self.worlds["creative"]).status_code, 403)
+
+        # One world is on with someone playing, the other is off
+        self.pulumi.side_effect = lambda world: (
+            watcher.Status("running", "5.6.7.8") if world.name == "tetracubed" else watcher.Status("stopped"))
+        watcher._watches.clear()
+        playing = {"online": 2, "max": 20, "names": ["Al", "Bo"], "version": "26.2", "motd": ""}
+        with mock.patch.object(main.players, "current", lambda world, address: playing if world.name == "tetracubed" else None):
+            offered = {world["name"]: world for world in ask("/mod/hub/worlds").json()["worlds"]}
+            self.assertEqual(offered["tetracubed"], {"name": "tetracubed", "about": "2 playing", "ready": True, "address": "5.6.7.8"})
+            self.assertEqual(offered["creative"], {"name": "creative", "about": "off", "ready": False, "address": None})
+            self.assertNotIn("friend", offered)      # a self-hosted server's address is never given out
+            self.assertNotIn("hub", offered)
+
+            start = lambda **body: ask("/mod/hub/start", body).json()["message"]
+            with mock.patch.object(main.operations, "submit") as submitted:
+                self.assertIn("Ask someone on the hub's whitelist", start(world="creative", player="Guest"))
+                submitted.assert_not_called()                    # a start costs money
+                self.assertIn("Starting creative", start(world="creative", player="Sam", trusted=True))
+                submitted.assert_called_once_with(self.worlds["creative"], "start")
+                self.assertIn("no world called", start(world="friend", player="Sam", trusted=True))
+                self.assertIn("no world called", start(world="hub", player="Sam", trusted=True))
+
+        # Every other world's mod is told where the hub is, once it's on and answering
+        self.assertIsNone(self.report().json()["hub"])
+        self.pulumi.side_effect = lambda world: (
+            watcher.Status("running", "9.9.9.9") if world.name == "hub" else watcher.Status("stopped"))
+        watcher._watches.clear()
+        self.report("hub", token=token)
+        self.assertEqual(self.report().json()["hub"], "9.9.9.9")
+        self.assertNotIn("hub", self.report("hub", token=token).json())          # the hub needs no way back to itself
+        self.pulumi.side_effect = None
+
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])
         self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)

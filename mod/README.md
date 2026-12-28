@@ -53,6 +53,12 @@ services:
     restart: unless-stopped
 ```
 
+## Moving between worlds
+
+The API can run one small world as a hub. Everyone who joins it is shown a menu of the worlds the API hosts; choosing one hands them over, starting it first if it's off. Only the hub's operators and the players on its whitelist can start a world, because a start costs money. On any other world the API hosts, `/tetracubed hub` sends a player back.
+
+It uses Minecraft's own `transfer`, so players need nothing installed. A server only receives players this way with `accepts-transfers=true` in `server.properties`, which the API sets on the worlds it hosts. Servers hosted elsewhere are never in the menu.
+
 ## Sharing a world
 
 For a world that's sometimes hosted on ECS. Turn it on by adding `"sharing": true` to `modules` in `config/tetracubed/config.json`.

@@ -55,7 +55,7 @@ class StandInApi(http.server.BaseHTTPRequestHandler):
                 seen[event["type"]] = event["message"]
                 if event["type"] == "result":
                     answers.update([event["message"].split("\n", 1)])
-            reply = {"commands": commands[:]}
+            reply = {"commands": commands[:], "hub": "hub.example.net"}
             commands.clear()
         elif self.path == "/mod/backup/begin" and uploaded and "dropped" not in seen:
             seen["dropped"] = True  # a lost connection: the mod should try once more
@@ -191,6 +191,16 @@ def main():
             assert console("That isn't a whole code") and console("Code saved. Connected to the Tetracubed API."), "link command"
             assert json.loads((folder / "config/tetracubed/config.json").read_text())["code"] == code
             print("  ok: linked from the console, without a restart")
+            # Moving between worlds is for players, so the console is told so. This also
+            # proves the commands registered, which Minecraft 26.4 is strict about.
+            for command in ("tetracubed worlds", "tetracubed go sandbox", "tetracubed hub"):
+                type_in(command)
+            for _ in range(50):
+                if (folder / "log.txt").read_text().count("That only works for a player") == 3:
+                    break
+                time.sleep(0.2)
+            assert (folder / "log.txt").read_text().count("That only works for a player") == 3, "the hub commands"
+            print("  ok: hub commands are there, and are for players")
 
             # A newer version is downloaded next to the running one, but only if it's the real thing.
             assert not older.exists(), "the older copy wasn't tidied away"

@@ -88,6 +88,14 @@ def worlds_bucket_program():
     worlds_bucket(name)
 
 
+# The hub is somewhere to stand while choosing a world, and nothing more.
+HUB_ENV = {
+    "TETRACUBED_HUB": "true", "LEVEL_TYPE": "minecraft:flat", "MODE": "adventure", "DIFFICULTY": "peaceful",
+    "PVP": "false", "GENERATE_STRUCTURES": "false", "ALLOW_NETHER": "false", "SPAWN_PROTECTION": "0",
+    "MOTD": "Tetracubed: join to choose a world",
+}
+
+
 def world_program(world: World, base: dict):
     """up: load world -> start server -> DNS. destroy runs the same in reverse:
     stop server -> save world -> delete storage. The depends_on chain is what
@@ -109,6 +117,8 @@ def world_program(world: World, base: dict):
         mod_env = {"TETRACUBED_CODE": mod_code(world), "TETRACUBED_ENABLE": "commands,ops,restore"}
         if world.shares:
             mod_env["TETRACUBED_SHARED"] = "true"
+        if world.hub:
+            mod_env |= HUB_ENV
         if jar := mod_jar(config.minecraft_version):
             mods.append(jar)
             if not any(p.split(":")[0] == "fabric-api" for p in config.modrinth_projects):
@@ -140,9 +150,12 @@ def world_program(world: World, base: dict):
         opts=pulumi.ResourceOptions(depends_on=[load, save]),
     )
 
-    # Only the default world may use the shared ESC hostname; otherwise a second
-    # world would take over the first one's address.
-    hostname = world.hostname or (config.noip_hostname if world.name == DEFAULT_WORLD else None)
+    # Only one world may use the shared ESC hostname; otherwise a second world would
+    # take over the first one's address. It's the hub's if there is one, because
+    # that's where everyone joins. Otherwise it's the default world's.
+    has_hub = any(other.hub for other in load_worlds().values())
+    front_door = world.hub if has_hub else world.name == DEFAULT_WORLD
+    hostname = world.hostname or (config.noip_hostname if front_door else None)
     if hostname:
         DynamicDnsUpdate(
             "ddns-update",
