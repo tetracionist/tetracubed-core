@@ -11,7 +11,9 @@ import argparse
 import fcntl
 import json
 import os
+import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -28,7 +30,12 @@ from worlds import DEFAULT_WORLD, World, load_worlds
 
 PROJECT = "tetracubed"
 OLD_PROJECT = "tetracubed-api"  # what it was called. Stacks still there are brought over (see bring_over)
-ESC_ENVIRONMENT = "tetracubed-api/dev"
+# The ESC environment holding our settings and AWS login. It was made under the
+# project's old name. Once one exists under the new name, and holds what's needed,
+# it's used instead (see esc_environment), so the two never have to change together.
+OLD_ESC_ENVIRONMENT = "tetracubed-api/dev"
+NEW_ESC_ENVIRONMENTS = ("tetracubed/prod", "tetracubed/dev")
+_esc: tuple[float, str] | None = None
 # The single stack used before worlds had their own.
 LEGACY_STACK = os.getenv("PULUMI_STACK_NAME") or "dev"
 WORK_DIR = str(Path(__file__).parent)
@@ -81,6 +88,14 @@ def worlds_bucket_program():
     worlds_bucket(name)
 
 
+# The hub is somewhere to stand while choosing a world, and nothing more.
+HUB_ENV = {
+    "TETRACUBED_HUB": "true", "LEVEL_TYPE": "minecraft:flat", "MODE": "adventure", "DIFFICULTY": "peaceful",
+    "PVP": "false", "GENERATE_STRUCTURES": "false", "ALLOW_NETHER": "false", "SPAWN_PROTECTION": "0",
+    "MOTD": "Tetracubed: join to choose a world",
+}
+
+
 def world_program(world: World, base: dict):
     """up: load world -> start server -> DNS. destroy runs the same in reverse:
     stop server -> save world -> delete storage. The depends_on chain is what
@@ -102,6 +117,8 @@ def world_program(world: World, base: dict):
         mod_env = {"TETRACUBED_CODE": mod_code(world), "TETRACUBED_ENABLE": "commands,ops,restore"}
         if world.shares:
             mod_env["TETRACUBED_SHARED"] = "true"
+        if world.hub:
+            mod_env |= HUB_ENV
         if jar := mod_jar(config.minecraft_version):
             mods.append(jar)
             if not any(p.split(":")[0] == "fabric-api" for p in config.modrinth_projects):
@@ -133,9 +150,12 @@ def world_program(world: World, base: dict):
         opts=pulumi.ResourceOptions(depends_on=[load, save]),
     )
 
-    # Only the default world may use the shared ESC hostname; otherwise a second
-    # world would take over the first one's address.
-    hostname = world.hostname or (config.noip_hostname if world.name == DEFAULT_WORLD else None)
+    # Only one world may use the shared ESC hostname; otherwise a second world would
+    # take over the first one's address. It's the hub's if there is one, because
+    # that's where everyone joins. Otherwise it's the default world's.
+    has_hub = any(other.hub for other in load_worlds().values())
+    front_door = world.hub if has_hub else world.name == DEFAULT_WORLD
+    hostname = world.hostname or (config.noip_hostname if front_door else None)
     if hostname:
         DynamicDnsUpdate(
             "ddns-update",
@@ -195,14 +215,48 @@ def bring_over(name: str) -> None:
     _brought_over.add(name)
 
 
+def esc_environment() -> str:
+    """Which ESC environment to use: the first new-style one that opens and holds
+    both the settings and an AWS login, otherwise the old one. A half-made new one
+    is never chosen, because every world would stop working. Checked every 10 minutes."""
+    global _esc
+    if _esc and time.monotonic() - _esc[0] < 600:
+        return _esc[1]
+    chosen = OLD_ESC_ENVIRONMENT
+    for name in NEW_ESC_ENVIRONMENTS:
+        try:
+            opened = subprocess.run(["pulumi", "env", "open", name, "--format", "json"],
+                                    capture_output=True, text=True, timeout=60)
+            if opened.returncode:
+                continue  # no such environment, which is the usual case
+            values = json.loads(opened.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+        settings = values.get("pulumiConfig") or {}
+        has_settings = any(key.split(":")[-1] == "s3_bucket_name" for key in settings)
+        if has_settings and "AWS_ACCESS_KEY_ID" in (values.get("environmentVariables") or {}):
+            chosen = name
+            break
+        logger.warning(f"The ESC environment {name} exists but isn't complete, so {OLD_ESC_ENVIRONMENT} is still used. "
+                       "It needs the settings under pulumiConfig and the AWS login under environmentVariables")
+    if not _esc or _esc[1] != chosen:
+        logger.info(f"Using the ESC environment {chosen}")
+    _esc = (time.monotonic(), chosen)
+    return chosen
+
+
 def open_stack(name: str, program) -> auto.Stack:
     bring_over(name)
     stack = auto.create_or_select_stack(
         stack_name=name, project_name=PROJECT, program=program, work_dir=WORK_DIR
     )
-    # `env add` appends without checking, so only add it once.
-    if ESC_ENVIRONMENT not in stack.list_environments():
-        stack.add_environments(ESC_ENVIRONMENT)
+    # Exactly one of ours attached. `env add` appends without checking, so only add it once.
+    wanted, attached = esc_environment(), stack.list_environments()
+    for other in attached:
+        if other != wanted and other in (OLD_ESC_ENVIRONMENT, *NEW_ESC_ENVIRONMENTS):
+            stack.remove_environment(other)
+    if wanted not in attached:
+        stack.add_environments(wanted)
     if os.getenv("AWS_REGION"):
         stack.set_config("aws:region", auto.ConfigValue(os.environ["AWS_REGION"]))
     return stack

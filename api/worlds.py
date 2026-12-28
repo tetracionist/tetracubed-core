@@ -35,6 +35,7 @@ SIZES = {
     "medium": {"cpu": 2048, "memory": 8192},
     "large": {"cpu": 4096, "memory": 16384},
 }
+HUB_SIZE = {"cpu": 1024, "memory": 2048}  # the smallest that runs Minecraft comfortably
 NAME = r"[a-z][a-z0-9-]{0,19}"
 MOD = r"[A-Za-z0-9][A-Za-z0-9_.!+\-]{0,63}(:[A-Za-z0-9_.+\-]{1,64})?"  # a Modrinth project, and optionally a version of it
 MAX_MODS = 40
@@ -48,6 +49,7 @@ class World(BaseModel):
     linked: bool = False            # added while running (see add), not in worlds.json
     address_env: str | None = None  # external only: variable holding its address, kept out of this public file
     shares: str | None = None       # runs this external world here when it isn't open at home
+    hub: bool = False               # the small world players join first, to choose another from its menu
     s3_prefix: str = ""             # defaults to /worlds/<name>/
     hostname: str | None = None     # No-IP hostname
     cpu: int | None = None
@@ -138,7 +140,7 @@ def _added(name: str, settings: dict) -> World:
 
 def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | None = None,
         minecraft_version: str | None = None, shares: str | None = None,
-        seed: str | None = None, mods: list[str] | None = None) -> World:
+        seed: str | None = None, mods: list[str] | None = None, hub: bool = False) -> World:
     """Add a world while running: one we host on AWS, or a server hosted elsewhere
     whose mod can then connect. Kept across restarts and deploys. One on AWS can
     be given a server hosted elsewhere to share: it then runs that server's world
@@ -147,6 +149,13 @@ def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | N
         raise ValueError("A name is up to 20 lowercase letters, numbers and dashes, starting with a letter")
     if name in worlds:
         raise ValueError(f"There's already a world called {name}")
+    if hub:
+        hosted = True
+        if shares or seed or mods:
+            raise ValueError("The hub is a small world of its own on AWS")
+        if taken := next((world.name for world in worlds.values() if world.hub), None):
+            raise ValueError(f"{taken} is already the hub")
+        size = "hub"
     if shares:
         if not hosted:
             raise ValueError("Only a world on AWS can run another server's world")
@@ -169,11 +178,14 @@ def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | N
     if hosted:
         if sum(1 for other in added.values() if other.get("hosted")) >= MAX_HOSTED:
             raise ValueError(f"{MAX_HOSTED} worlds on AWS have been added already. Remove one first")
-        if size not in SIZES:
+        if size not in SIZES and not hub:
             raise ValueError(f"Choose a size: {', '.join(SIZES)}")
         if minecraft_version and not re.fullmatch(r"[0-9][0-9a-z.\-]{0,19}", minecraft_version):
             raise ValueError("That doesn't look like a Minecraft version, such as 26.2")
-        settings |= {"hosted": True, **SIZES[size]}
+        settings |= {"hosted": True, **(HUB_SIZE if hub else SIZES[size])}
+        if hub:
+            # An empty flat world with nothing in it but the menu, so it needs very little.
+            settings |= {"hub": True, "modrinth_projects": [], "startup_commands": []}
         if minecraft_version:
             settings["minecraft_version"] = minecraft_version
         if shares:

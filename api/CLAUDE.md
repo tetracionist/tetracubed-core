@@ -19,7 +19,7 @@ uv run python provision.py base            # apply changes to the shared base st
 uv run python provision.py bucket          # adopt the worlds' bucket: keep versions, clear old ones
 ```
 
-Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from the ESC environment `tetracubed-api/dev`. You must be logged into Pulumi; AWS credentials are supplied by ESC.
+Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from an ESC environment: `tetracubed/prod` or `tetracubed/dev` if one exists and is complete, otherwise the original `tetracubed-api/dev` (`provision.esc_environment`). Setting names are read with either project's prefix. You must be logged into Pulumi; AWS credentials are supplied by ESC.
 
 ## Architecture
 
@@ -79,6 +79,10 @@ Rules that protect world data:
 ### Worlds
 
 Settings resolve as `worlds.json`, then environment variable, then ESC (`config/config.py`). The few in `worlds.CHANGEABLE` can also be changed while running (`PUT /worlds/<name>/settings`, used by the bot's menu), each within a fixed range; those are kept in `~/.config/tetracubed/changes.json` and win over `worlds.json`. Each world's saves are in `/worlds/<name>/` in the bucket. The default world's used to be at the top of the bucket and were moved by hand. Only paths in `SAVED_PATHS` (`infrastructure/data/datasync.py`) survive a stop. A world added from Discord can be given a Minecraft version, a seed (only used when the world is first created) and its own Modrinth mods, which are checked with Modrinth first. Given mods, even none, it gets no startup commands either; given neither, it falls back to ESC, which holds the default world's. `external: true` is a server hosted elsewhere, which can't be started here. `shares: <name>` on a world we host makes it run that server's world while the server is off (see `sharing.py`); it can be set when a world is added from Discord. Such a world is set up like that server, not from ESC (`provision.match_home`): the Minecraft version the world was last handed over under, the mods that server reported (those Modrinth has, at the same versions), and no startup commands. ESC's gameplay settings describe the default world, and must never be applied to someone else's. Worlds can also be added while running (`POST /worlds`, used by the bot, and `DELETE /worlds/<name>`), and live in `~/.config/tetracubed/linked.json`. One hosted elsewhere has no address and is known only through its mod. One on AWS gets a size from `worlds.SIZES`, and can only be removed once it's fully stopped, because removing only forgets it: anything left on AWS would keep running with nothing able to stop it. Its S3 folder is kept, so adding the same name again brings the world back. Worlds from `worlds.json` can be removed the same way, except the default one: their names go in `~/.config/tetracubed/removed.json`, and adding one again restores it exactly as `worlds.json` has it. `address_env` names the variable holding its address. Never return or log that address, including through connection errors: it may be someone's home, and the deploy logs are public.
+
+### The hub
+
+One hosted world can be the hub (`hub: true`, added from Discord): a tiny empty world players join first. Its mod shows a menu of the worlds we host, from `POST /mod/hub/worlds`, and hands a player over with Minecraft's own `transfer`, which every hosted world accepts (`ACCEPTS_TRANSFERS`). Choosing one that's off asks `POST /mod/hub/start`, allowed only for the hub's operators and the players on its whitelist, because a start costs money. Both endpoints answer only the hub's own token. A self-hosted server is never offered: its address isn't ours to give out. While a hub exists, the shared No-IP hostname is the hub's, not the default world's, and every other world's mod is told where the hub is so `tetracubed hub` can send a player back.
 
 ### Installing the mod
 

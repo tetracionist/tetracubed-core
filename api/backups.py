@@ -86,7 +86,7 @@ def _s3():
             keys = {}
             if not os.getenv("AWS_ACCESS_KEY_ID"):
                 opened = subprocess.run(
-                    ["pulumi", "env", "open", provision.ESC_ENVIRONMENT, "--format", "json"],
+                    ["pulumi", "env", "open", provision.esc_environment(), "--format", "json"],
                     capture_output=True, text=True, timeout=60,
                 )
                 if opened.returncode:

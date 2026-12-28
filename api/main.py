@@ -191,6 +191,7 @@ def describe(world: World) -> dict:
         # On AWS: what it was set up with. Each is None where it uses the usual setting.
         "setup": None if world.external else {
             "minecraft_version": world.minecraft_version, "seed": world.seed, "mods": world.modrinth_projects},
+        "hub": world.hub,
         "shares": world.shares,  # on AWS: the self-hosted server whose world this runs
         "shared_by": next((other.name for other in WORLDS.values() if other.shares == world.name), None),
         "removable": world.name != DEFAULT_WORLD,
@@ -229,17 +230,18 @@ class NewWorld(BaseModel):
     seed: str | None = Field(default=None, max_length=64)    # on AWS: what the new world is generated from
     # On AWS: its Modrinth mods, by name. Empty for plain Minecraft. Left out, it gets the default world's.
     mods: list[str] | None = Field(default=None, max_length=40)
+    hub: bool = False  # on AWS: the small world players join first, to choose another from its menu
 
 
 @app.post("/worlds", status_code=201, dependencies=[LoggedIn])
 def add_world(new: NewWorld):
     """Add a world on AWS, or link a server hosted elsewhere, which returns the code for its mod."""
-    if not new.hosted and not os.getenv("PUBLIC_ADDRESS"):
+    if not (new.hosted and not new.hub) and not os.getenv("PUBLIC_ADDRESS"):
         raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
     if new.mods and (problem := mods.unavailable(new.mods, new.minecraft_version)):
         raise HTTPException(status_code=400, detail=problem)
     try:
-        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version, new.shares, new.seed, new.mods)
+        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version, new.shares, new.seed, new.mods, new.hub)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if world.external:
@@ -247,6 +249,9 @@ def add_world(new: NewWorld):
         return {"name": world.name, "hosted": False, "code": mod_server.mod_code(world)}
     cost = usage.hourly_cost(world)
     sharing_ = f", to run {world.shares}'s world while that server is off" if world.shares else ""
+    if world.hub:
+        logger.info(f"{world.name} was added as the hub (about ${cost:.2f} an hour while it's on)")
+        return {"name": world.name, "hosted": True, "hub": True, "an_hour": round(cost, 3)}
     logger.info(f"{world.name} was added on AWS ({new.size}, about ${cost:.2f} an hour while it's on){sharing_}")
     return {"name": world.name, "hosted": True, "an_hour": round(cost, 3), "shares": world.shares,
             "minecraft_version": world.minecraft_version, "seed": world.seed, "mods": world.modrinth_projects}
@@ -455,7 +460,84 @@ def mod_report(report: mod_link.Report, world: ModWorld):
             submit(world, "stop")
         except HTTPException:
             pass  # hosted elsewhere, or still starting
-    return {"commands": mod_link.receive(world, report)}
+    reply = {"commands": mod_link.receive(world, report)}
+    if not world.external and not world.hub:
+        reply["hub"] = hub_address()  # for "tetracubed hub", which sends a player back
+    return reply
+
+
+# --- The hub: a small world whose menu hands players to the others -------------
+
+def hub_world() -> World | None:
+    return next((world for world in WORLDS.values() if world.hub), None)
+
+
+def hub_address() -> str | None:
+    """Where the hub is, if it's on and its mod is answering."""
+    hub = hub_world()
+    if not hub or not mod_link.current(hub.name):
+        return None
+    known = watcher.refresh(hub, time.monotonic()).status
+    return (hub.hostname or known.hostname or known.address) if known and known.state == "running" else None
+
+
+def as_hub(world: ModWorld) -> World:
+    if not world.hub:
+        raise HTTPException(status_code=403, detail="Only the hub may ask that")
+    return world
+
+
+FromHub = Annotated[World, Depends(as_hub)]
+
+
+@mod_app.post("/mod/hub/worlds")
+def hub_worlds(hub: FromHub):
+    """What the hub's menu offers: each world we host, and whether a player can be sent there now."""
+    offered = []
+    for world in WORLDS.values():
+        if world.external or world.hub:
+            continue  # a self-hosted server's address is never given out
+        about = describe(world)
+        ready = about["state"] == "running" and about["players"] is not None and bool(about["address"])
+        if ready:
+            words = f"{about['players']['online']} playing"
+        elif about["state"] in ("running", "starting"):
+            words = "starting"
+        elif about["state"] in ("pausing", "stopping"):
+            words = "switching off"
+        else:
+            words = "off"
+        offered.append({"name": world.name, "about": words, "ready": ready, "address": about["address"] if ready else None})
+    return {"worlds": offered}
+
+
+class HubStart(BaseModel):
+    world: str = Field(max_length=40)
+    player: str = Field(pattern=r"^[A-Za-z0-9_]{1,16}$")
+    trusted: bool = False  # an operator of the hub, or on its whitelist
+
+
+@mod_app.post("/mod/hub/start")
+def hub_start(asked: HubStart, hub: FromHub):
+    """A player in the hub chose a world that's off. Starting one costs money, so
+    only players the hub trusts may: its operators, and those on its whitelist."""
+    world = WORLDS.get(asked.world)
+    if not world or world.external or world.hub:
+        return {"message": f"There's no world called {asked.world}."}
+    state = describe(world)["state"]
+    if state in ("running", "starting"):
+        return {"message": f"{world.name} is starting. You'll be sent there when it's ready."}
+    if not asked.trusted:
+        return {"message": f"{world.name} is off. Ask someone on the hub's whitelist to start it, or ask in Discord."}
+    try:
+        sharing.check_start(world)
+        submit(world, "start")
+    except sharing.NotYours as e:
+        return {"message": f"{world.name} can't start: {e}"}
+    except HTTPException as e:
+        return {"message": f"{world.name} can't start right now: {e.detail}"}
+    logger.info(f"{asked.player} asked from the hub for {world.name} to be started")
+    return {"message": f"Starting {world.name}. It takes a few minutes, and you'll be sent there when it's ready."}
 
 
 @mod_app.post("/mod/world/open")

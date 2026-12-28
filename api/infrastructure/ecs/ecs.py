@@ -66,6 +66,8 @@ class EcsComponent(ComponentResource):
             # Must be shorter than stopTimeout: it bounds the final world save.
             "STOP_DURATION": 110,
             "ENABLE_AUTOPAUSE": "FALSE",
+            # Lets the hub hand players over, and "tetracubed hub" send them back.
+            "ACCEPTS_TRANSFERS": "TRUE",
             "RCON_CMDS_STARTUP": "\n".join(config.startup_commands),
             "MODRINTH_PROJECTS": "\n".join(config.modrinth_projects),
             "MODS": "\n".join(mods),

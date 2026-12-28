@@ -177,6 +177,7 @@ public class ApiLink {
             linked = true;
             lost = false;
             lastReport = System.nanoTime();
+            Hub.heard(reply);
             if (server != null) run(server, reply);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
