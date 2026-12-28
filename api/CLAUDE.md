@@ -19,7 +19,7 @@ uv run python provision.py base            # apply changes to the shared base st
 uv run python provision.py bucket          # adopt the worlds' bucket: keep versions, clear old ones
 ```
 
-Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from the ESC environment `tetracubed-api/dev`. You must be logged into Pulumi; AWS credentials are supplied by ESC.
+Pulumi state is in **Pulumi Cloud**, in the project `tetracubed`, and settings and secrets come from an ESC environment: `tetracubed/prod` or `tetracubed/dev` if one exists and is complete, otherwise the original `tetracubed-api/dev` (`provision.esc_environment`). Setting names are read with either project's prefix. You must be logged into Pulumi; AWS credentials are supplied by ESC.
 
 ## Architecture
 

@@ -207,6 +207,36 @@ class MatchHomeTest(unittest.TestCase):
         self.assertEqual(twin.minecraft_version, "26.2")
 
 
+class EscEnvironmentTest(unittest.TestCase):
+    """The environment was made under the project's old name. A new one takes over once it's ready."""
+
+    def choose(self, environments):
+        def run(command, **_):
+            found = environments.get(command[3])
+            return mock.Mock(returncode=0 if found is not None else 1, stdout=json.dumps(found or {}))
+        with mock.patch.object(provision, "_esc", None), mock.patch.object(provision.subprocess, "run", run):
+            return provision.esc_environment()
+
+    def test_the_old_one_is_used_until_a_new_one_is_complete(self):
+        whole = {"pulumiConfig": {"tetracubed:s3_bucket_name": "b"}, "environmentVariables": {"AWS_ACCESS_KEY_ID": "k"}}
+        self.assertEqual(self.choose({}), "tetracubed-api/dev")
+        self.assertEqual(self.choose({"tetracubed/dev": whole}), "tetracubed/dev")
+        self.assertEqual(self.choose({"tetracubed/dev": whole, "tetracubed/prod": whole}), "tetracubed/prod")
+        old_names = {**whole, "pulumiConfig": {"tetracubed-api:s3_bucket_name": "b"}}   # copied over, not yet renamed
+        self.assertEqual(self.choose({"tetracubed/prod": old_names}), "tetracubed/prod")
+        for half in ({"pulumiConfig": whole["pulumiConfig"]}, {"environmentVariables": whole["environmentVariables"]}, {}):
+            self.assertEqual(self.choose({"tetracubed/prod": half}), "tetracubed-api/dev", half)  # would break every world
+
+    def test_a_stack_ends_up_with_exactly_one_of_ours(self):
+        stack = mock.Mock()
+        stack.list_environments.return_value = ["tetracubed-api/dev", "someone/elses"]
+        with mock.patch.object(provision, "bring_over"), mock.patch.object(provision.auto, "create_or_select_stack", return_value=stack), \
+                mock.patch.object(provision, "esc_environment", return_value="tetracubed/prod"):
+            provision.open_stack("base", lambda: None)
+        stack.remove_environment.assert_called_once_with("tetracubed-api/dev")
+        stack.add_environments.assert_called_once_with("tetracubed/prod")
+
+
 class WorldStateTest(unittest.TestCase):
     def state(self, *names):
         urns = [f"urn:pulumi:world-a::tetracubed-api::some:Type::{name}" for name in names]
