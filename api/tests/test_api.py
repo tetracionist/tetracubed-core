@@ -164,6 +164,49 @@ class BringOverTest(unittest.TestCase):
             provision.bring_over("backups")
 
 
+class MatchHomeTest(unittest.TestCase):
+    """Seen live: a paired world started on our usual version, and the mod refused the world."""
+
+    def test_a_paired_world_takes_the_home_servers_minecraft_version(self):
+        twin = World(name="sams-ecs", shares="sams", minecraft_version="26.2")
+        with mock.patch.object(sharing, "_load", return_value=sharing.Record(version=3, minecraft="26.4.1")) as load:
+            provision.match_home(twin)
+            load.assert_called_once_with("sams")
+        self.assertEqual(twin.minecraft_version, "26.4.1")
+
+    def test_a_paired_world_gets_the_home_servers_mods_and_none_of_ours(self):
+        """ESC holds the main world's mods and game rules. They'd change someone else's world."""
+        known = {"sams": {"tried": time.time(), "mods": [
+            {"id": "lithium", "name": "Lithium", "modrinth": {"project": "gvQqBUqZ", "version": "v1"}},
+            {"id": "samsmod", "name": "Sam's Mod", "modrinth": False},
+            {"id": "unchecked", "name": "Unchecked", "modrinth": None},
+            {"id": "fabric-api", "name": "Fabric API", "modrinth": {"project": "P7dR8mSH", "version": "v2"}},
+            {"id": "tetracubed-core", "name": "Tetracubed Core", "modrinth": False}]}}
+        twin = World(name="sams-ecs", shares="sams")
+        with mock.patch.object(sharing, "_load", return_value=sharing.Record(version=3, minecraft="26.4.1")), \
+                mock.patch.object(mods, "_known", known), mock.patch.object(mods, "_loaded", True):
+            provision.match_home(twin)
+            self.assertEqual(mods.for_a_twin("nobody"), ([], []))
+        self.assertEqual((twin.modrinth_projects, twin.startup_commands), (["gvQqBUqZ:v1"], []))
+        chosen = World(name="sams-ecs", shares="sams", modrinth_projects=["lithium"], startup_commands=["say hi"])
+        with mock.patch.object(sharing, "_load", return_value=sharing.Record(version=3, minecraft="26.4.1")):
+            provision.match_home(chosen)
+        self.assertEqual((chosen.modrinth_projects, chosen.startup_commands), (["lithium"], ["say hi"]))  # set on purpose
+
+    def test_other_worlds_are_left_alone_and_never_ask(self):
+        own = World(name="creative", minecraft_version="26.2")
+        with mock.patch.object(sharing, "_load") as load:
+            provision.match_home(own)
+        self.assertEqual((own.minecraft_version, load.called), ("26.2", False))
+        self.assertEqual((own.modrinth_projects, own.startup_commands), (None, None))  # so ESC still applies
+
+    def test_a_world_never_handed_over_keeps_its_own_setting(self):
+        twin = World(name="sams-ecs", shares="sams", minecraft_version="26.2")
+        with mock.patch.object(sharing, "_load", return_value=sharing.Record()):
+            provision.match_home(twin)
+        self.assertEqual(twin.minecraft_version, "26.2")
+
+
 class WorldStateTest(unittest.TestCase):
     def state(self, *names):
         urns = [f"urn:pulumi:world-a::tetracubed-api::some:Type::{name}" for name in names]

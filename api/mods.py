@@ -131,6 +131,20 @@ def to_back_up(world: str) -> list[str]:
         return [mod["file"] for mod in _all().get(world, {}).get("mods", []) if _custom(mod)]
 
 
+def for_a_twin(world: str) -> tuple[list[str], list[str]]:
+    """What a world on AWS needs in order to run this server's world: its mods as
+    Modrinth `project:version` pairs, so it gets exactly the same ones, and the
+    names of any that Modrinth doesn't have. Ours and Fabric API are left out,
+    because every world we host is given those anyway."""
+    check(world)
+    with _lock:
+        found = [mod for mod in _all().get(world, {}).get("mods", []) if mod["id"] not in (OURS, "fabric-api")]
+    return (
+        [f"{mod['modrinth']['project']}:{mod['modrinth']['version']}" for mod in found if mod["modrinth"]],
+        [mod["name"] for mod in found if not mod["modrinth"]],
+    )
+
+
 def forget(world: str) -> None:
     with _lock:
         if _all().pop(world, None):
