@@ -1292,6 +1292,42 @@ class ApiTest(unittest.TestCase):
         self.assertEqual((again["sams-ecs"].shares, again["sams-ecs"].external), ("sams", False))
         self.assertIn("sams-ecs runs this world", self.http.delete("/worlds/sams", headers=self.user).json()["detail"])
 
+    def test_a_new_world_can_be_given_a_seed_a_version_and_no_mods(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for file in ("LINKED_FILE", "CHANGES_FILE", "REMOVED_FILE"):
+            self.enterContext(mock.patch.object(main.worlds, file, folder / f"{file}.json"))
+        self.enterContext(mock.patch.dict(os.environ, PUBLIC_ADDRESS="1.2.3.4:8443"))
+        self.enterContext(mock.patch.object(mod_server, "mod_code", return_value="code"))
+        add = lambda **body: self.http.post("/worlds", json=body, headers=self.user)
+        self.enterContext(mock.patch.object(main.worlds, "MAX_HOSTED", 20))
+        made = add(name="seedy", hosted=True, size="small", minecraft_version="26.4.1", seed="-4172144997902289642", mods=[])
+        self.assertEqual((made.status_code, made.json()["seed"], made.json()["minecraft_version"]), (201, "-4172144997902289642", "26.4.1"))
+        again = load_worlds(main.worlds.WORLDS_FILE)["seedy"]                # and after a restart
+        self.assertEqual((again.seed, again.minecraft_version, again.modrinth_projects, again.startup_commands),
+                         ("-4172144997902289642", "26.4.1", [], []))
+        usual = add(name="usual", hosted=True, size="small").json()
+        self.assertEqual((usual["seed"], self.worlds["usual"].modrinth_projects), (None, None))  # the usual settings apply
+        self.assertEqual(add(name="words", hosted=True, size="small", seed="tetra cubed!").status_code, 201)
+        self.assertEqual(add(name="bad", hosted=True, size="small", seed="a\nb").status_code, 400)
+        # Its own mods, checked with Modrinth first so a start doesn't fail minutes in
+        def modrinth(url, params, **_):
+            known = {"lithium": [{"id": "v"}], "oldmod": []}
+            project = url.split("/")[-2]
+            return mock.Mock(status_code=200 if project in known else 404, ok=project in known, json=lambda: known[project])
+        with mock.patch.object(mods.requests, "get", modrinth):
+            chosen = add(name="modded", hosted=True, size="small", minecraft_version="26.4.1", mods=["lithium", "lithium"])
+            self.assertEqual((chosen.status_code, chosen.json()["mods"]), (201, ["lithium"]))
+            self.assertEqual(self.worlds["modded"].startup_commands, [])       # not the main world's game rules either
+            self.assertEqual(self.world("modded")["setup"], {"minecraft_version": "26.4.1", "seed": None, "mods": ["lithium"]})
+            self.assertIn("no mod called nope", add(name="a", hosted=True, size="small", mods=["nope"]).json()["detail"])
+            self.assertIn("no Fabric version for Minecraft 26.4.1",
+                          add(name="a", hosted=True, size="small", minecraft_version="26.4.1", mods=["oldmod:1.0"]).json()["detail"])
+            self.assertEqual(add(name="a", hosted=True, size="small", mods=["bad name; rm"]).status_code, 400)
+        with mock.patch.object(mods.requests, "get", side_effect=mods.requests.ConnectionError):
+            self.assertEqual(add(name="offline", hosted=True, size="small", mods=["lithium"]).status_code, 201)
+        self.assertEqual(add(name="sams").status_code, 201)
+        self.assertIn("already exists", add(name="sams-ecs", hosted=True, size="small", shares="sams", seed="1").json()["detail"])
+
     def test_mod_tokens_are_per_world_and_revocable(self):
         good = mod_link.mod_token(self.worlds["creative"])
         self.assertEqual(self.report(token=good.replace("creative", "friend")).status_code, 401)

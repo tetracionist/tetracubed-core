@@ -58,6 +58,7 @@ class Config:
         self.cpu_architecture = pick("", "ECS_CPU_ARCHITECTURE", "cpu_architecture", "ARM64")
         self.minecraft_version = pick("minecraft_version", "MINECRAFT_VERSION", "minecraft_version")
         self.max_players = pick("max_players", "MINECRAFT_MAX_PLAYERS", "minecraft_max_players", 20)
+        self.seed = getattr(world, "seed", None)  # per world only: ESC has none
         self.motd = pick("motd", None, "minecraft_motd", "Hello There!")
         self.difficulty = pick("difficulty", None, "difficulty", "hard")
         self.startup_commands = pick_list("startup_commands", "RCON_STARTUP_COMMANDS", "startup_commands")

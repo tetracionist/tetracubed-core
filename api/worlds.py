@@ -36,6 +36,8 @@ SIZES = {
     "large": {"cpu": 4096, "memory": 16384},
 }
 NAME = r"[a-z][a-z0-9-]{0,19}"
+MOD = r"[A-Za-z0-9][A-Za-z0-9_.!+\-]{0,63}(:[A-Za-z0-9_.+\-]{1,64})?"  # a Modrinth project, and optionally a version of it
+MAX_MODS = 40
 
 
 class World(BaseModel):
@@ -51,6 +53,7 @@ class World(BaseModel):
     cpu: int | None = None
     memory: int | None = None
     minecraft_version: str | None = None
+    seed: str | None = None         # only used when the world is first created
     max_players: int | None = None
     motd: str | None = None
     difficulty: str | None = None
@@ -134,7 +137,8 @@ def _added(name: str, settings: dict) -> World:
 
 
 def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | None = None,
-        minecraft_version: str | None = None, shares: str | None = None) -> World:
+        minecraft_version: str | None = None, shares: str | None = None,
+        seed: str | None = None, mods: list[str] | None = None) -> World:
     """Add a world while running: one we host on AWS, or a server hosted elsewhere
     whose mod can then connect. Kept across restarts and deploys. One on AWS can
     be given a server hosted elsewhere to share: it then runs that server's world
@@ -174,6 +178,20 @@ def add(worlds: dict[str, World], name: str, hosted: bool = False, size: str | N
             settings["minecraft_version"] = minecraft_version
         if shares:
             settings["shares"] = shares
+        if seed:
+            if shares:
+                raise ValueError(f"{shares}'s world already exists, so it can't be given a seed")
+            if not re.fullmatch(r"[^\x00-\x1f]{1,64}", seed):
+                raise ValueError("A seed is up to 64 characters")
+            settings["seed"] = seed
+        if mods is not None:
+            # Its own mods, which may be none at all. Left unsaid, a new world gets the
+            # default world's mods and startup game rules from ESC.
+            if shares:
+                raise ValueError(f"It gets its mods from {shares}")
+            if len(mods) > MAX_MODS or not all(re.fullmatch(MOD, mod) for mod in mods):
+                raise ValueError(f"Mods are named as Modrinth does, such as lithium or lithium:mc1.21-0.13.0, up to {MAX_MODS}")
+            settings |= {"modrinth_projects": list(dict.fromkeys(mods)), "startup_commands": []}
     added[name] = settings
     _write(LINKED_FILE, added)
     worlds[name] = _added(name, settings)

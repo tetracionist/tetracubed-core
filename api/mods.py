@@ -145,6 +145,28 @@ def for_a_twin(world: str) -> tuple[list[str], list[str]]:
     )
 
 
+def unavailable(names: list[str], minecraft: str | None) -> str | None:
+    """Why a world can't be given these mods, if Modrinth says so: one it doesn't
+    have, or one with no Fabric version for that Minecraft. A mod like that stops
+    the server starting, minutes into a start that costs money. If Modrinth can't
+    be asked, nothing is assumed and the mods are accepted."""
+    for name in names:
+        project = name.split(":")[0]
+        try:
+            params = {"loaders": '["fabric"]'}
+            if minecraft:
+                params["game_versions"] = json.dumps([minecraft])
+            reply = requests.get(f"https://api.modrinth.com/v2/project/{project}/version", params=params,
+                                 timeout=10, headers={"User-Agent": "tetracubed-core"})
+            if reply.status_code == 404:
+                return f"Modrinth has no mod called {project}. Use the name from the end of its page's address"
+            if reply.ok and not reply.json():
+                return f"{project} has no Fabric version" + (f" for Minecraft {minecraft}" if minecraft else "")
+        except (requests.RequestException, ValueError):
+            return None
+    return None
+
+
 def forget(world: str) -> None:
     with _lock:
         if _all().pop(world, None):

@@ -188,6 +188,9 @@ def describe(world: World) -> dict:
         "state": state,
         "external": world.external,
         "linked": world.linked,
+        # On AWS: what it was set up with. Each is None where it uses the usual setting.
+        "setup": None if world.external else {
+            "minecraft_version": world.minecraft_version, "seed": world.seed, "mods": world.modrinth_projects},
         "shares": world.shares,  # on AWS: the self-hosted server whose world this runs
         "shared_by": next((other.name for other in WORLDS.values() if other.shares == world.name), None),
         "removable": world.name != DEFAULT_WORLD,
@@ -223,6 +226,9 @@ class NewWorld(BaseModel):
     size: str | None = Field(default=None, max_length=10)
     minecraft_version: str | None = Field(default=None, max_length=20)
     shares: str | None = Field(default=None, max_length=40)  # on AWS: run this self-hosted server's world while it's off
+    seed: str | None = Field(default=None, max_length=64)    # on AWS: what the new world is generated from
+    # On AWS: its Modrinth mods, by name. Empty for plain Minecraft. Left out, it gets the default world's.
+    mods: list[str] | None = Field(default=None, max_length=40)
 
 
 @app.post("/worlds", status_code=201, dependencies=[LoggedIn])
@@ -230,8 +236,10 @@ def add_world(new: NewWorld):
     """Add a world on AWS, or link a server hosted elsewhere, which returns the code for its mod."""
     if not new.hosted and not os.getenv("PUBLIC_ADDRESS"):
         raise HTTPException(status_code=409, detail="Set PUBLIC_ADDRESS first, such as 1.2.3.4:8443")
+    if new.mods and (problem := mods.unavailable(new.mods, new.minecraft_version)):
+        raise HTTPException(status_code=400, detail=problem)
     try:
-        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version, new.shares)
+        world = worlds.add(WORLDS, new.name, new.hosted, new.size, new.minecraft_version, new.shares, new.seed, new.mods)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if world.external:
@@ -240,7 +248,8 @@ def add_world(new: NewWorld):
     cost = usage.hourly_cost(world)
     sharing_ = f", to run {world.shares}'s world while that server is off" if world.shares else ""
     logger.info(f"{world.name} was added on AWS ({new.size}, about ${cost:.2f} an hour while it's on){sharing_}")
-    return {"name": world.name, "hosted": True, "an_hour": round(cost, 3), "shares": world.shares}
+    return {"name": world.name, "hosted": True, "an_hour": round(cost, 3), "shares": world.shares,
+            "minecraft_version": world.minecraft_version, "seed": world.seed, "mods": world.modrinth_projects}
 
 
 @app.delete("/worlds/{name}", dependencies=[LoggedIn])
