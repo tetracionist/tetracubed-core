@@ -245,6 +245,42 @@ def esc_environment() -> str:
     return chosen
 
 
+def aws_keys() -> dict:
+    """What boto3 needs to act as us. Pulumi gets its AWS login from ESC by itself;
+    anything else has to open the environment for a short-lived one. Empty if the
+    keys are already in this process's environment."""
+    if os.getenv("AWS_ACCESS_KEY_ID"):
+        return {}
+    opened = subprocess.run(["pulumi", "env", "open", esc_environment(), "--format", "json"],
+                            capture_output=True, text=True, timeout=60)
+    if opened.returncode:
+        raise RuntimeError(f"Couldn't open the ESC environment: {opened.stderr[-300:]}")
+    env = json.loads(opened.stdout).get("environmentVariables", {})
+    return {
+        "aws_access_key_id": env["AWS_ACCESS_KEY_ID"],
+        "aws_secret_access_key": env["AWS_SECRET_ACCESS_KEY"],
+        "aws_session_token": env.get("AWS_SESSION_TOKEN"),
+    }
+
+
+LOG_GROUP = "/ecs/minecraft"  # every server's console output. See awslogs-group in infrastructure/ecs
+LOG_DAYS = 30
+
+
+def expire_logs() -> None:
+    """Have AWS delete servers' console output after a month. The container makes
+    the log group itself the first time one starts, with nothing ever deleted, so
+    this is set after each start. It's housekeeping: failing never fails a start."""
+    try:
+        import boto3
+
+        logs = boto3.client("logs", region_name=os.getenv("AWS_REGION") or "eu-west-2", **aws_keys())
+        logs.put_retention_policy(logGroupName=LOG_GROUP, retentionInDays=LOG_DAYS)
+    except Exception as e:
+        logger.warning(f"Couldn't set server logs to expire after {LOG_DAYS} days ({type(e).__name__}). "
+                       "The AWS role needs logs:PutRetentionPolicy")
+
+
 def open_stack(name: str, program) -> auto.Stack:
     bring_over(name)
     stack = auto.create_or_select_stack(
@@ -367,6 +403,7 @@ def start(world: World) -> dict:
     ]
     running = any(urn.endswith("::ecs-service-manager") for urn in repair)
     stack.up(on_output=print, **({"target": repair} if running else {}))
+    expire_logs()
 
     result = outputs(stack)
     return {
